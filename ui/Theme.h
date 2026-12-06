@@ -11,7 +11,8 @@ struct Theme {
   struct ShapeToken { const char* key; float Theme::* member; float min, max; };
 
   std::string name = "Dev";
-  ImVec4 bg, surface, raised, line, hover, pressed, text, textMuted;
+  // header: window title bars, docked panels' tab bars and the strip of open images
+  ImVec4 bg, header, surface, raised, line, hover, pressed, text, textMuted;
   ImVec4 accent, accentHover, onAccent, good, warn, bad;
   ImVec4 canvasBg, checkerA, checkerB, selectionAnts, nub, grid;
   float radius = 0, borderWidth = 0, padding = 6, spacing = 6, fontSize = 15;

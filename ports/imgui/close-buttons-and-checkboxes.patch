@@ -1,0 +1,126 @@
+diff --git a/imgui.cpp b/imgui.cpp
+index 003eb9d..8e49239 100644
+--- a/imgui.cpp
++++ b/imgui.cpp
+@@ -7862,8 +7862,8 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
+     ImVec2 collapse_button_pos;
+     if (has_close_button)
+     {
+-        close_button_pos = ImVec2(title_bar_rect.Max.x - pad_r - button_sz, title_bar_rect.Min.y + style.FramePadding.y);
+-        pad_r += button_sz + style.ItemInnerSpacing.x;
++        close_button_pos = ImVec2(title_bar_rect.Max.x - title_bar_rect.GetHeight(), title_bar_rect.Min.y);
++        pad_r = title_bar_rect.GetHeight() + style.ItemInnerSpacing.x;
+     }
+     if (has_collapse_button && style.WindowMenuButtonPosition == ImGuiDir_Right)
+     {
+@@ -7886,7 +7886,7 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
+     {
+         ImGuiItemFlags backup_item_flags = g.CurrentItemFlags;
+         g.CurrentItemFlags |= ImGuiItemFlags_NoFocus;
+-        if (CloseButton(window->GetID("#CLOSE"), close_button_pos))
++        if (CloseButton(window->GetID("#CLOSE"), close_button_pos, title_bar_rect.GetHeight(), window->WindowRounding, ImDrawFlags_RoundCornersTopRight))
+             *p_open = false;
+         g.CurrentItemFlags = backup_item_flags;
+     }
+diff --git a/imgui_internal.h b/imgui_internal.h
+index ac8b36f..5a246eb 100644
+--- a/imgui_internal.h
++++ b/imgui_internal.h
+@@ -4119,7 +4119,7 @@ namespace ImGui
+     IMGUI_API bool          CheckboxFlags(const char* label, ImU64* flags, ImU64 flags_value);
+ 
+     // Widgets: Window Decorations
+-    IMGUI_API bool          CloseButton(ImGuiID id, const ImVec2& pos);
++    IMGUI_API bool          CloseButton(ImGuiID id, const ImVec2& pos, float size = 0.0f, float rounding = 0.0f, ImDrawFlags corners = 0);
+     IMGUI_API bool          CollapseButton(ImGuiID id, const ImVec2& pos, ImGuiDockNode* dock_node);
+     IMGUI_API void          Scrollbar(ImGuiAxis axis);
+     IMGUI_API bool          ScrollbarEx(const ImRect& bb, ImGuiID id, ImGuiAxis axis, ImS64* p_scroll_v, ImS64 avail_v, ImS64 contents_v, ImDrawFlags draw_rounding_flags = 0);
+diff --git a/imgui_widgets.cpp b/imgui_widgets.cpp
+index 16c2c82..f01caed 100644
+--- a/imgui_widgets.cpp
++++ b/imgui_widgets.cpp
+@@ -904,14 +904,15 @@ bool ImGui::ArrowButton(const char* str_id, ImGuiDir dir)
+ }
+ 
+ // Button to close a window
+-bool ImGui::CloseButton(ImGuiID id, const ImVec2& pos)
++bool ImGui::CloseButton(ImGuiID id, const ImVec2& pos, float size, float rounding, ImDrawFlags corners)
+ {
+     ImGuiContext& g = *GImGui;
+     ImGuiWindow* window = g.CurrentWindow;
+ 
+     // Tweak 1: Shrink hit-testing area if button covers an abnormally large proportion of the visible region. That's in order to facilitate moving the window away. (#3825)
+     // This may better be applied as a general hit-rect reduction mechanism for all widgets to ensure the area to move window is always accessible?
+-    const ImRect bb(pos, pos + ImVec2(g.FontSize, g.FontSize));
++    const float side = size > 0.0f ? size : g.FontSize;
++    const ImRect bb(pos, pos + ImVec2(side, side));
+     ImRect bb_interact = bb;
+     const float area_to_visible_ratio = window->OuterRectClipped.GetArea() / bb.GetArea();
+     if (area_to_visible_ratio < 1.5f)
+@@ -929,7 +930,7 @@ bool ImGui::CloseButton(ImGuiID id, const ImVec2& pos)
+     // Render
+     ImU32 bg_col = GetColorU32(held ? ImGuiCol_ButtonActive : ImGuiCol_ButtonHovered);
+     if (hovered)
+-        window->DrawList->AddRectFilled(bb.Min, bb.Max, bg_col);
++        window->DrawList->AddRectFilled(bb.Min, bb.Max, bg_col, rounding, corners);
+     RenderNavCursor(bb, id, ImGuiNavRenderCursorFlags_Compact);
+     const ImU32 cross_col = GetColorU32(ImGuiCol_Text);
+     const ImVec2 cross_center = bb.GetCenter();
+@@ -1260,7 +1261,8 @@ bool ImGui::Checkbox(const char* label, bool* v)
+     const char* label_end = FindRenderedTextEnd(label);
+     const ImVec2 label_size = CalcTextSize(label, label_end, false);
+ 
+-    const float square_sz = GetFrameHeight();
++    const float frame_h = GetFrameHeight();
++    const float square_sz = ImMin(frame_h, IM_ROUND(g.FontSize * 1.15f));
+     const ImVec2 pos = window->DC.CursorPos;
+     const ImRect total_bb(pos, pos + ImVec2(square_sz + (label_size.x > 0.0f ? style.ItemInnerSpacing.x + label_size.x : 0.0f), label_size.y + style.FramePadding.y * 2.0f));
+     ItemSize(total_bb, style.FramePadding.y);
+@@ -1294,7 +1296,8 @@ bool ImGui::Checkbox(const char* label, bool* v)
+         MarkItemEdited(id);
+     }
+ 
+-    const ImRect check_bb(pos, pos + ImVec2(square_sz, square_sz));
++    const ImVec2 check_pos = pos + ImVec2(0.0f, IM_TRUNC((frame_h - square_sz) * 0.5f));
++    const ImRect check_bb(check_pos, check_pos + ImVec2(square_sz, square_sz));
+     const bool mixed_value = (g.LastItemData.ItemFlags & ImGuiItemFlags_MixedValue) != 0;
+     if (is_visible)
+     {
+@@ -1315,7 +1318,7 @@ bool ImGui::Checkbox(const char* label, bool* v)
+             RenderCheckMark(window->DrawList, check_bb.Min + ImVec2(pad, pad), check_col, square_sz - pad * 2.0f);
+         }
+     }
+-    const ImVec2 label_pos = ImVec2(check_bb.Max.x + style.ItemInnerSpacing.x, check_bb.Min.y + style.FramePadding.y);
++    const ImVec2 label_pos = ImVec2(check_bb.Max.x + style.ItemInnerSpacing.x, pos.y + style.FramePadding.y);
+     if (g.LogEnabled)
+         LogRenderedText(&label_pos, mixed_value ? "[~]" : *v ? "[x]" : "[ ]");
+     if (is_visible && label_size.x > 0.0f)
+@@ -11158,7 +11161,7 @@ ImVec2 ImGui::TabItemCalcSize(const char* label, bool has_close_button_or_unsave
+     ImVec2 label_size = CalcTextSize(label, NULL, true);
+     ImVec2 size = ImVec2(label_size.x + g.Style.FramePadding.x, label_size.y + g.Style.FramePadding.y * 2.0f);
+     if (has_close_button_or_unsaved_marker)
+-        size.x += g.Style.FramePadding.x + (g.Style.ItemInnerSpacing.x + g.FontSize); // We use Y intentionally to fit the close button circle.
++        size.x += g.Style.ItemInnerSpacing.x + size.y; // A full-height square close button, flush right
+     else
+         size.x += g.Style.FramePadding.x + 1.0f;
+     return ImVec2(ImMin(size.x, TabBarCalcMaxTabWidth()), size.y);
+@@ -11224,8 +11227,8 @@ void ImGui::TabItemLabelAndCloseButton(ImDrawList* draw_list, const ImRect& bb,
+         //draw_list->AddCircle(text_ellipsis_clip_bb.Min, 3.0f, *out_text_clipped ? IM_COL32(255, 0, 0, 255) : IM_COL32(0, 255, 0, 255));
+     }
+ 
+-    const float button_sz = g.FontSize;
+-    const ImVec2 button_pos(ImMax(bb.Min.x, bb.Max.x - frame_padding.x - button_sz), bb.Min.y + frame_padding.y);
++    const float button_sz = bb.GetHeight();
++    const ImVec2 button_pos(ImMax(bb.Min.x, bb.Max.x - button_sz), bb.Min.y);
+ 
+     // Close Button & Unsaved Marker
+     // We are relying on a subtle and confusing distinction between 'hovered' and 'g.HoveredId' which happens because we are using ImGuiButtonFlags_AllowOverlapMode + SetItemAllowOverlap()
+@@ -11254,7 +11257,7 @@ void ImGui::TabItemLabelAndCloseButton(ImDrawList* draw_list, const ImRect& bb,
+     else if (close_button_visible)
+     {
+         ImGuiLastItemData last_item_backup = g.LastItemData;
+-        if (CloseButton(close_button_id, button_pos))
++        if (CloseButton(close_button_id, button_pos, button_sz, g.Style.TabRounding, ImDrawFlags_RoundCornersTopRight))
+             close_button_pressed = true;
+         g.LastItemData = last_item_backup;
+ 

@@ -2,6 +2,7 @@
   "name": "Dev",
   "colors": {
     "bg": "#1A1A1A",
+    "header": "#1A1A1A",
     "surface": "#212121",
     "raised": "#2A2A2A",
     "line": "#44475A",

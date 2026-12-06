@@ -26,6 +26,7 @@ struct AnimSettings {
 // Paint.NET defaults.
 struct Settings {
   std::string theme = "dev";
+  std::string iconSet = "classic";  // classic (Font Awesome), sober or funky: assets/icons/<set>/
   bool systemAccent = false;
   ToolSettings tools;
   int checkerSize = 8;
@@ -38,6 +39,7 @@ struct Settings {
   bool floatingWindows = false;  // Paint.NET-style floating tool windows instead of docked ones
   bool selectKeyCycles = true;   // pressing S on a selection tool moves to the next selection shape or tool
   bool toolNumbers = true;       // keys 1 to 0 pick the tool strip's first ten tools, numbered on their buttons
+  std::string toolStripSide = "left";  // the window edge the tool strip sits on: left, right or bottom
   bool colorSquare = false;      // classic square picker instead of the hue wheel
   bool colorAdvanced = false;    // RGB/HSV bands and hex under the picker
   std::string language = "en";

@@ -3,7 +3,7 @@
 #   python tools/package.py win      zip + installer (makensis through WSL, or on PATH)
 #   python tools/package.py linux    tar.gz, plus the AppImage when build/appimagetool-x86_64.AppImage is there
 #                                    (run inside WSL/Linux; get the tool from github.com/AppImage/appimagetool)
-import os, re, shutil, subprocess, sys, tarfile, zipfile
+import os, pathlib, re, shutil, subprocess, sys, tarfile, zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIST = os.path.join(ROOT, 'dist')
@@ -23,6 +23,37 @@ def stage(build, out, exes):
   shutil.copy2(os.path.join(ROOT, 'README.pt-BR.md'), out)
   shutil.copy2(os.path.join(ROOT, 'CHANGELOG.md'), out)
 
+def machine_paths():
+  """The folders of this machine that must not end up inside shipped files, in both slash styles."""
+  folders = [ROOT]
+  # A short home like /root (packing as root in WSL) would match unrelated text
+  home = os.path.expanduser('~')
+  if len(pathlib.PurePath(home).parts) >= 3:
+    folders.append(home)
+  vcpkg = os.environ.get('VCPKG_ROOT') or os.environ.get('DAVID_VCPKG')
+  if vcpkg:
+    folders.append(vcpkg)
+  found = set()
+  for folder in folders:
+    plain = os.path.abspath(folder).rstrip('\\/')
+    found.add(plain.replace('/', '\\').lower().encode())
+    found.add(plain.replace('\\', '/').lower().encode())
+  return found
+
+def check_build_paths(folder):
+  """Stops the packing when a staged file holds a path of this machine (debug info, __FILE__ names)."""
+  needles = machine_paths()
+  bad = []
+  for d, _, files in os.walk(folder):
+    for f in files:
+      path = os.path.join(d, f)
+      data = open(path, 'rb').read().lower()
+      hits = [n.decode() for n in needles if n in data]
+      if hits:
+        bad.append('%s: %s' % (os.path.relpath(path, folder), ', '.join(hits)))
+  if bad:
+    raise SystemExit('build paths inside shipped files:\n  ' + '\n  '.join(bad))
+
 def zipdir(src, dst, extra=None):
   with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     base = os.path.basename(src)
@@ -40,6 +71,7 @@ def windows():
   name = 'david-%s-win64' % VERSION
   app = os.path.join(DIST, name)
   stage(os.path.join(ROOT, 'build', 'win-release'), app, ['david.exe', 'david-cli.exe'])
+  check_build_paths(app)
   # The symbols stay out of the packages; kept per version to read testers' crash reports
   pdb = os.path.join(ROOT, 'build', 'win-release', 'david.pdb')
   if os.path.exists(pdb): shutil.copy2(pdb, os.path.join(DIST, 'david-%s-symbols.pdb' % VERSION))
@@ -63,6 +95,7 @@ def linux():
   appdir = os.path.join('/tmp', 'David.AppDir')
   # The program keeps its folders next to the binary, so they all go in usr/bin
   stage(build, os.path.join(appdir, 'usr', 'bin'), ['david', 'david-cli'])
+  check_build_paths(appdir)
   shutil.copy2(os.path.join(ROOT, 'assets', 'icons', 'david-256.png'), os.path.join(appdir, 'david.png'))
   with open(os.path.join(appdir, 'david.desktop'), 'w') as f:
     f.write('[Desktop Entry]\nType=Application\nName=David\nComment=Raster paint tool with pixel-art tools and mods\n'

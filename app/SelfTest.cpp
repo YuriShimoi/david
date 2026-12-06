@@ -1,5 +1,6 @@
 #include "app/App.h"
 #include "core/Layer.h"
+#include "core/TileEdit.h"
 #include "core/Vector.h"
 #include "core/io/Formats.h"
 #include "core/Draw.h"
@@ -324,7 +325,7 @@ void App::selftestStep(int frame) {
       }
       case 50:
         check("Escape puts the selection back", _doc->selection->bounds().width() == 100);
-        // The bottom-right corner nub, 50 px out (the box is 100 × 40; dragImg lands on pixel centers)
+        // The bottom-right corner nub, 50 px out (the box is 100 Ã— 40; dragImg lands on pixel centers)
         { IRect b = _doc->selection->bounds(); dragImg(b.x1 + 1, b.y1 + 1, b.x1 + 50, b.y1 + 50); }
         break;
       case 52: {
@@ -1527,9 +1528,10 @@ void App::selftestStep(int frame) {
 
   #pragma region [ Round 14: document tabs ]
   // New images open in tabs, each keeps its own pixels and view, Ctrl+Tab steps, an open file isn't opened
-  // twice, an unchanged tab closes at once and a changed one asks first
+  // twice, an unchanged tab closes at once and a changed one asks first; a big image saves in the background
   if(_round14 && frame > _round14) {
     int f = frame - _round14;
+    static bool backgroundAfterRan = false;
     switch(f) {
       case 1: {
         setDocument(Document::blank(120, 90, WHITE));
@@ -1591,6 +1593,39 @@ void App::selftestStep(int frame) {
         _doc->history.markDirty();
         openDocument(Document::blank(30, 30, WHITE));
         check("a second new image takes the next free number", tabName(1) == std::string(tr("Untitled")) + "-2");
+        break;
+      }
+      case 10: {
+        // Big images save in the background: the worker writes a copy while the image can still change
+        _backgroundSaveMb = 0;
+        _doc->active().set(1, 1, BLACK);
+        _doc->history.markDirty();
+        _doc->onChanged();
+        backgroundAfterRan = false;
+        saveTo(_selftestDir + "/background.david", [] { backgroundAfterRan = true; });
+        check("a big image saves in the background", _saveThread.joinable());
+        check("the tab stays changed until the file is written", _doc->modified());
+        // An edit while the file is written: a step in the history, as every tool makes
+        TileRecorder rec(_doc->active());
+        rec.touchPixel(2, 2);
+        _doc->active().set(2, 2, BLACK);
+        _doc->history.push(*_doc, rec.finish("Pencil", ""));
+        break;
+      }
+      case 16: {
+        waitForBackgroundSave();
+        std::string err;
+        auto back = loadImage(_selftestDir + "/background.david", err);
+        check("the background save wrote the copy", back && back->active().get(1, 1) == BLACK && back->active().get(2, 2) != BLACK);
+        check("the step after the save ran", backgroundAfterRan);
+        check("a change made while saving keeps the tab changed", _doc->modified() && _doc->path == _selftestDir + "/background.david");
+        saveTo(_doc->path);
+        break;
+      }
+      case 20: {
+        waitForBackgroundSave();
+        check("a background save with no change meanwhile leaves the tab clean", !_doc->modified());
+        _backgroundSaveMb = BACKGROUND_SAVE_MB;
         _round14 = 0;
         break;
       }

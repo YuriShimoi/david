@@ -3,6 +3,26 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.4.0] - 2026-12-06
+
+### Added
+- Icon sets: Settings > Appearance > Icons switches between Classic (Font Awesome, Tabler and Phosphor), Sober (angular and faceted, like David's logo) and Funky (hand-drawn). Every icon in the interface has its own drawing in Sober and Funky.
+- Tool strip position: Settings > Tools > Tool strip > Position puts the strip on the left (default), right or bottom of the window.
+- Themes have a `header` color for window title bars, docked tab bars and the document tabs. Themes without it use their background, as before.
+- Big images save in the background, with a progress bar in the status bar. The tab stays marked as changed until the file is written, and edits made meanwhile keep it changed. Quitting during a save waits for it.
+
+### Changed
+- Close buttons on tabs and window title bars fill the whole header height, flush with the right edge. Checkboxes are sized from the font size.
+- No gap between the document tabs and the canvas.
+- The Layers window builds only the rows in view, and layer thumbnails redo only the tiles that changed, a few layers per frame, so files with hundreds of layers open and paint smoothly.
+- The canvas keeps one GPU texture per tile, shared by linked cels, and keeps recently shown textures for a few seconds so animations don't upload them again.
+
+### Fixed
+- A damaged .david or .ora file (fields of the wrong type, impossible sizes) shows an error instead of crashing.
+- Images too big for a zip archive (over 4 GB or 65,535 entries) show an error instead of writing a broken .david or .ora.
+- A layer thumbnail could keep showing the old image when David went idle right after painting.
+- Release builds no longer contain folder paths of the machine that built them.
+
 ## [1.3.0] - 2026-12-05
 
 ### Added

@@ -9,6 +9,7 @@
 #include "platform/Log.h"
 #include "platform/Paths.h"
 #include "ui/I18n.h"
+#include "ui/IconSets.h"
 #include "ui/Icons.h"
 #include "ui/ToolIcons.h"
 #include "ui/tools/VectorTools.h"
@@ -18,6 +19,7 @@
 #include <imgui_impl_sdl3.h>
 #include <imgui_internal.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -198,6 +200,10 @@ bool App::init(int argc, char** argv) {
   // Mods load before the tools, so their tools join the strip
   _mods.ensureGl = [] { return true; };
   _mods.showWindow = [this](const std::string& key, bool open) { showModWindow(key, open); };
+  // A save on its worker may be inside a mod's format: let it end first (the next frame takes its result)
+  _mods.beforeChange = [this] {
+    while(_saveRunning) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  };
   _mods.scan({ paths::exeDir() + "mods", paths::configDir() + "mods" });
   if(_selftestMods) for(auto& m : _mods.mods()) if(m.example) _cfg.mods[m.id] = true;
   _mods.apply(_cfg.mods);
@@ -231,6 +237,7 @@ bool App::init(int argc, char** argv) {
     else if(arg == "--selftest" && i + 1 < argc) { _selftestDir = argv[++i]; _shotPath = _selftestDir + "/selftest.png"; }
     else if(arg == "--selftest-round" && i + 1 < argc) _selftestOnly = std::atoi(argv[++i]);
     else if(arg == "--crash-test" && i + 1 < argc) _crashTest = argv[++i];
+    else if(arg == "--background-save-mb" && i + 1 < argc) _backgroundSaveMb = size_t(std::atoll(argv[++i]));
     else if(arg == "--autosave-every-ms" && i + 1 < argc) _autosaveTestMs = uint64_t(std::atoll(argv[++i]));
     else if(arg == "--recovery-answer" && i + 1 < argc) _recoveryAnswer = argv[++i];
     else if(arg == "--config-dir" && i + 1 < argc) i++;
@@ -279,6 +286,10 @@ void App::loadFonts() {
     cfg.PixelSnapH = true;
     cfg.GlyphMinAdvanceX = _theme.fontSize * 1.1f; // icons line up in menus
     cfg.GlyphOffset.y = _iconOffset;
+    // The chosen icon set comes first, so its drawings replace the Font Awesome glyphs they stand for
+    ImFontConfig setCfg = cfg;
+    setCfg.SizePixels = _theme.fontSize * 0.9f;
+    icons::addIconSet(io.Fonts, _cfg.iconSet, setCfg);
     io.Fonts->AddFontFromFileTTF(fa.c_str(), _theme.fontSize * 0.9f, &cfg);
     io.Fonts->AddFontFromFileTTF(own.c_str(), _theme.fontSize, &cfg);
     return f;
@@ -337,8 +348,9 @@ bool App::onTick() {
     if(_themes.load(_themeId, t, err)) { _themeBase = t; refreshTheme(); _themes.scan(); changed = true; }
   }
   syncShortcuts();
-  // Hot reload of mods whose files changed; not while a dialog holds one of their effects or commands
-  if(!_fx && _cmdId.empty() && _mods.poll()) { changed = true; _modWindowError.clear(); }
+  // Hot reload of mods whose files changed; not while a dialog holds one of their effects or commands, nor while
+  // a background save may be reading the format list
+  if(!_fx && _cmdId.empty() && !_saveRunning && _mods.poll()) { changed = true; _modWindowError.clear(); }
   std::string now = _cfg.dump();
   if(now != _settingsSaved) {
     std::string err;
@@ -568,12 +580,15 @@ void App::run() {
   }
 }
 
+// A background save keeps frames coming until the frame after it ends has taken its result, and layer
+// thumbnails until the ones left for later frames are built
 bool App::animating() const {
-  return _doc->hasSelection() || _tools[_tool]->busy() || _cfg.showProbe || playing();
+  return _doc->hasSelection() || _tools[_tool]->busy() || _cfg.showProbe || playing() || _saveThread.joinable() || _thumbs.pending();
 }
 
 void App::shutdown() {
   platform::stopListening();
+  waitForBackgroundSave();
   finishAutosave(true);
   std::string err;
   syncShortcuts();
@@ -655,7 +670,7 @@ void App::handleEvent(const SDL_Event& e) {
           if(path) {
             std::string p = path;
             if(!pathFromUtf8(p).has_extension()) p += ".png";
-            if(saveTo(p) && after) after();
+            saveTo(p, std::move(after));
           }
         }
         SDL_free(path);
@@ -740,6 +755,7 @@ void App::loadPreviewFonts() {
 }
 
 void App::frame() {
+  pollBackgroundSave();
   if(_fontReload) { _fontReload = false; loadFonts(); }
   loadPreviewFonts();
   // Resize, canvas size and their undo change the image size under the view
@@ -1107,6 +1123,7 @@ void App::drawStatusBar() {
         ImGui::SameLine(0, 12 * _dpi);
         ImGui::Text("%g × %g", std::round(box.width() * 10) / 10, std::round(box.height() * 10) / 10);
       }
+      drawSaveProgress();
 
       // Zoom controls on the right
       char zoom[32];
@@ -1331,25 +1348,6 @@ void App::openFile(const std::string& path) {
   openDocument(std::move(doc));
 }
 
-bool App::saveTo(const std::string& path) {
-  commitTool();
-  std::string err;
-  _doc->palette = _cfg.tools.palette.colors;
-  log::info("saving " + path + " (" + std::to_string(_doc->layers.size()) + " layers)");
-  uint64_t started = SDL_GetTicks();
-  if(!saveImage(*_doc, path, err)) {
-    log::error("save failed: " + err);
-    _error = err;
-    _popup = "error";
-    return false;
-  }
-  log::info("saved in " + std::to_string(SDL_GetTicks() - started) + " ms");
-  _doc->path = path;
-  _doc->history.markClean();
-  _doc->onChanged();
-  return true;
-}
-
 void App::pickFile(int code, bool save, const SDL_DialogFileFilter* filters, int count) {
   if(save) SDL_ShowSaveFileDialog(onFileDialog, reinterpret_cast<void*>(intptr_t(code)), _window, filters, count, nullptr);
   else SDL_ShowOpenFileDialog(onFileDialog, reinterpret_cast<void*>(intptr_t(code)), _window, filters, count, nullptr, false);
@@ -1394,7 +1392,11 @@ void App::drawUnsavedDialog() {
     if(doSave) {
       _afterSave = std::move(action);
       if(_doc->path.empty()) saveAs();
-      else if(saveTo(_doc->path) && _afterSave) { auto after = std::move(_afterSave); _afterSave = nullptr; after(); }
+      else {
+        auto after = std::move(_afterSave);
+        _afterSave = nullptr;
+        saveTo(_doc->path, std::move(after));
+      }
     } else if(discard && action) {
       action();
     }

@@ -37,12 +37,6 @@ std::string clockTime() {
   return text;
 }
 
-size_t imageBytes(const Document& doc) {
-  size_t bytes = 0;
-  for(auto& layer : doc.layers) bytes += layer->allocatedBytes();
-  return bytes;
-}
-
 void removeOldCopies(const std::string& folder, const std::string& keepStem) {
   std::error_code ec;
   auto oldest = fs::file_time_type::clock::now() - std::chrono::hours(24 * KEEP_ORPHANS_DAYS);
@@ -107,6 +101,12 @@ void App::findRecoveryOffer() {
   _offer = offer;
   log::info("autosave of the last session found (" + _offer.time + ", " + std::to_string(_offer.images.size()) +
             " images)");
+}
+
+size_t imageBytes(const Document& doc) {
+  size_t bytes = 0;
+  for(auto& layer : doc.layers) bytes += layer->allocatedBytes();
+  return bytes;
 }
 
 // Called by the 1 s tick. When the timer is due, each changed image gets a copy, one per tick.

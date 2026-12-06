@@ -2,6 +2,7 @@
   "name": "Classic",
   "colors": {
     "bg": "#F6F6F6",
+    "header": "#F6F6F6",
     "surface": "#EDEDED",
     "raised": "#D8D7D7",
     "line": "#D1D1D1",

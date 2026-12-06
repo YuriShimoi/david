@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -27,6 +28,15 @@ struct FileFormat {
   std::function<bool(const std::vector<uint8_t>& bytes)> sniff;  // recognizes the bytes (stdin, wrong extension)
   std::string owner;  // the mod that registered it
 };
+
+// Steps of a save, counted by the save while another thread reads them for a progress bar
+struct SaveProgress {
+  std::atomic<int> done = 0;
+  std::atomic<int> total = 0;
+};
+// The saves run on the calling thread count into progress from now on; null stops it
+void reportSaveProgress(SaveProgress* progress);
+SaveProgress* currentSaveProgress();
 
 void registerFormat(FileFormat f);
 void unregisterFormats(const std::string& owner);
