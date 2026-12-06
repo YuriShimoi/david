@@ -269,26 +269,36 @@ void App::toolNumber(const char* number, bool current) {
   ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), size, at, ImGui::GetColorU32(color), number);
 }
 
-// The tools as a fixed strip on the left: one column, a second one only when the window is too short
+// The tools as a fixed strip on one edge (left, right or bottom): one line of buttons, a second one only when the
+// window is too short for them
 void App::drawToolStrip() {
   ImGuiViewport* vp = ImGui::GetMainViewport();
-  float s = ImGui::GetFrameHeight() * 1.5f, gap = 4 * _dpi, pad = 6 * _dpi;
-  int perCol = std::max(1, int((vp->WorkSize.y - pad * 2 + gap) / (s + gap)));
+  float s = ImGui::GetFrameHeight() * 1.5f;
+  float gap = 4 * _dpi;
+  float pad = 6 * _dpi;
+  bool bottom = _cfg.toolStripSide == "bottom";
+  ImGuiDir side = ImGuiDir_Left;
+  if(bottom) side = ImGuiDir_Down;
+  else if(_cfg.toolStripSide == "right") side = ImGuiDir_Right;
   // Hidden tools stay out (the current one shows while it's selected by its shortcut)
   std::vector<int> order = stripOrder(true);
-  int cols = std::max(1, (int(order.size()) + perCol - 1) / perCol);
-  float w = cols * s + (cols - 1) * gap + pad * 2;
+  int count = int(order.size());
+  float length = bottom ? vp->WorkSize.x : vp->WorkSize.y;
+  int fit = std::max(1, int((length - pad * 2 + gap) / (s + gap)));
+  int lines = std::max(1, (count + fit - 1) / fit);
+  float thickness = lines * s + (lines - 1) * gap + pad * 2;
   ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings;
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, { pad, pad });
   ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, { gap, gap });
   ImGui::PushStyleColor(ImGuiCol_WindowBg, _theme.bg);
-  if(ImGui::BeginViewportSideBar("##tools", vp, ImGuiDir_Left, w, flags)) {
-    int rows = std::max(1, (int(order.size()) + cols - 1) / cols);
-    for(int k = 0; k < int(order.size()); k++) {
+  if(ImGui::BeginViewportSideBar("##tools", vp, side, thickness, flags)) {
+    int perLine = std::max(1, (count + lines - 1) / lines);
+    for(int k = 0; k < count; k++) {
       int i = order[k];
-      // Column-major: the strip reads top to bottom
-      int col = k / rows, row = k % rows;
-      ImGui::SetCursorPos({ pad + col * (s + gap), pad + row * (s + gap) });
+      // Along the strip first: top to bottom on the sides, left to right along the bottom
+      float along = pad + (k % perLine) * (s + gap);
+      float across = pad + (k / perLine) * (s + gap);
+      ImGui::SetCursorPos(bottom ? ImVec2{ along, across } : ImVec2{ across, along });
       Tool& t = *_tools[i];
       Command* c = _commands.find(std::string("tool.") + ImGui::GetKeyName(t.key));
       bool numbered = _cfg.toolNumbers && k < TOOL_NUMBERS;
@@ -357,6 +367,7 @@ void App::commandButton(const char* id) {
 
 #pragma region [ Layers window ]
 void App::drawLayersWindow() {
+  _thumbs.beginFrame();
   if(!_cfg.showLayers) return;
   if(_focusLayers) { ImGui::SetNextWindowFocus(); _focusLayers = false; }
   if(beginPanel(7, ICON_FA_LAYER_GROUP, N_("Layers"), "layers", &_cfg.showLayers)) {
@@ -366,7 +377,13 @@ void App::drawLayersWindow() {
     int select = -1, toggle = -1, props = -1;
     float rowH = thumb + 6 * _dpi;
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, { ImGui::GetStyle().ItemSpacing.x, 2 * _dpi });
-    for(int i = int(_doc->layers.size()) - 1; i >= 0; i--) {
+    // Only the rows in view are built (and only their thumbnails asked for), top layer first
+    int layerCount = int(_doc->layers.size());
+    ImGuiListClipper clipper;
+    clipper.Begin(layerCount, rowH + ImGui::GetStyle().ItemSpacing.y);
+    while(clipper.Step())
+    for(int row = clipper.DisplayStart; row < clipper.DisplayEnd; row++) {
+      int i = layerCount - 1 - row;
       Layer& l = *_doc->layers[i];
       ImGui::PushID(int(l.id()));
       ImVec2 ra, rb;
@@ -392,7 +409,7 @@ void App::drawLayersWindow() {
       for(float y = 0; y < th; y += cell)
         for(float x = int((y / cell)) % 2 ? cell : 0; x < tw; x += cell * 2)
           dl->AddRectFilled({ tp.x + x, tp.y + y }, { tp.x + std::min(x + cell, tw), tp.y + std::min(y + cell, th) }, ImGui::GetColorU32(_theme.checkerB));
-      dl->AddImage(ImTextureRef(ImTextureID(t.tex)), tp, { tp.x + tw, tp.y + th });
+      if(t.tex) dl->AddImage(ImTextureRef(ImTextureID(t.tex)), tp, { tp.x + tw, tp.y + th });
       float ty = ImTrunc((ra.y + rb.y - ImGui::GetTextLineHeight()) / 2);
       dl->PushClipRect(ra, rb, true);
       float nameX = p.x + thumb + ImGui::GetStyle().ItemSpacing.x;

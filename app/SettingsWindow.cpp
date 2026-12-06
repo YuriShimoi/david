@@ -4,6 +4,7 @@
 #include "platform/Paths.h"
 #include "core/Text.h"
 #include "ui/I18n.h"
+#include "ui/IconSets.h"
 #include "ui/Icons.h"
 #include "ui/Widgets.h"
 #include <imgui_internal.h>
@@ -279,6 +280,20 @@ void App::settingsAppearance() {
     }
     ImGui::EndCombo();
   }
+  rowLabel(tr("Icons"), col);
+  ImGui::SetNextItemWidth(220 * _dpi);
+  const char* setName = tr("Classic");
+  for(auto& s : icons::iconSets()) if(s.id == _cfg.iconSet) setName = tr(s.label);
+  if(ImGui::BeginCombo("##iconSet", setName)) {
+    for(auto& s : icons::iconSets()) {
+      if(!ImGui::Selectable(tr(s.label), s.id == _cfg.iconSet)) continue;
+      _cfg.iconSet = s.id;
+      _iconCalibration = 0;
+      _fontReload = true;
+    }
+    ImGui::EndCombo();
+  }
+  ImGui::SetItemTooltip("%s", tr("Classic: Font Awesome. Sober: angular and faceted, like David's logo. Funky: hand-drawn"));
   rowLabel(tr("Floating windows"), col);
   bool floating = _cfg.floatingWindows;
   if(ImGui::Checkbox("##floating", &floating)) setFloating(floating);
@@ -351,6 +366,20 @@ void App::settingsAppearance() {
 #pragma endregion
 
 #pragma region [ Tools and canvas ]
+void App::toolStripSideCombo() {
+  const char* ids[] = { "left", "right", "bottom" };
+  const char* names[] = { N_("Left"), N_("Right"), N_("Bottom") };
+  int current = 0;
+  for(int i = 0; i < 3; i++) {
+    if(_cfg.toolStripSide == ids[i]) current = i;
+  }
+  if(!ImGui::BeginCombo("##toolStripSide", tr(names[current]))) return;
+  for(int i = 0; i < 3; i++) {
+    if(ImGui::Selectable(tr(names[i]), i == current)) _cfg.toolStripSide = ids[i];
+  }
+  ImGui::EndCombo();
+}
+
 void App::settingsTools() {
   ToolSettings& t = _cfg.tools;
   float col = 190 * _dpi, w = 220 * _dpi;
@@ -366,6 +395,9 @@ void App::settingsTools() {
   iconToggle(ICON_FA_DROPLET, t.pressureOpacity, "Opacity", _theme);
 
   sectionHeader(tr("Tool strip"), _boldFont, _theme);
+  rowLabel(tr("Position"), col);
+  ImGui::SetNextItemWidth(w);
+  toolStripSideCombo();
   rowLabel(tr("Number keys"), col);
   ImGui::Checkbox("##toolNumbers", &_cfg.toolNumbers);
   ImGui::SetItemTooltip("%s", tr("Keys 1 to 0 pick the first ten tools, numbered on their buttons"));
@@ -399,7 +431,7 @@ void App::settingsTools() {
   rowLabel(tr("Then move the pixels"), col);
   ImGui::Checkbox("##stm", &t.selectThenMove);
 
-  // The left tool strip: which tools show, in what order. Hidden tools keep their shortcuts.
+  // The tool strip: which tools show, in what order. Hidden tools keep their shortcuts.
   sectionHeader(tr("Tool strip"), _boldFont, _theme);
   ImGui::TextDisabled("%s", tr("Hidden tools keep their shortcuts."));
   std::vector<int> order = stripOrder(false);

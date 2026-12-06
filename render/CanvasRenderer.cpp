@@ -3,6 +3,7 @@
 #include "core/Layer.h"
 #include "core/Vector.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -139,6 +140,9 @@ static GLuint link(const char* vs, const char* fs) {
 
 bool CanvasRenderer::init() {
   _tileProgram = link(QUAD_VS, TILE_FS);
+  _tileRect = glGetUniformLocation(_tileProgram, "uRect");
+  _tileOpacity = glGetUniformLocation(_tileProgram, "uOpacity");
+  _tileTint = glGetUniformLocation(_tileProgram, "uTint");
   _checkerProgram = link(QUAD_VS, CHECKER_FS);
   _gridProgram = link(QUAD_VS, GRID_FS);
   _blendProgram = link(QUAD_VS, BLEND_FS);
@@ -202,6 +206,32 @@ void CanvasRenderer::ensureFbos(int w, int h) {
   _fboW = w; _fboH = h;
 }
 
+// Drops textures idle for a while, then the least recently drawn ones over the budget (never this frame's)
+void CanvasRenderer::sweepTextures() {
+  for(auto it = _textures.begin(); it != _textures.end();) {
+    bool idle = it->second.seenFrame != _frame && _now - it->second.seenAt > TEXTURE_IDLE_SECONDS;
+    if(idle) {
+      glDeleteTextures(1, &it->second.tex);
+      it = _textures.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  if(_textures.size() <= TEXTURE_BUDGET) return;
+  std::vector<std::pair<uint64_t, const Tile*>> older;
+  for(auto& [tile, e] : _textures) {
+    if(e.seenFrame != _frame) older.push_back({ e.seenFrame, tile });
+  }
+  std::sort(older.begin(), older.end());
+  size_t extra = _textures.size() - TEXTURE_BUDGET;
+  size_t count = std::min(extra, older.size());
+  for(size_t i = 0; i < count; i++) {
+    auto it = _textures.find(older[i].second);
+    glDeleteTextures(1, &it->second.tex);
+    _textures.erase(it);
+  }
+}
+
 bool CanvasRenderer::drawVectorView(const Layer& layer, int frame) {
   const VecTree* tree = vectorTreeOf(layer, frame);
   if(!tree || !_view) return false;
@@ -224,16 +254,16 @@ bool CanvasRenderer::drawVectorView(const Layer& layer, int frame) {
   }
   // One texel per screen pixel: no filtering
   glBindSampler(0, _samplerNearest);
-  glUniform4f(glGetUniformLocation(_tileProgram, "uRect"), float(v.originX), float(v.originY), float(v.vpW / v.zoom), float(v.vpH / v.zoom));
+  glUniform4f(_tileRect, float(v.originX), float(v.originY), float(v.vpW / v.zoom), float(v.vpH / v.zoom));
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   glBindSampler(0, v.zoom < 1.0 ? _samplerLinear : _samplerNearest);
   return true;
 }
 
 void CanvasRenderer::drawLayer(const Layer& lay, int frame, double l, double t, double r, double b, float dx, float dy, float mul, const float* tint) {
-  GLint opacityLoc = glGetUniformLocation(_tileProgram, "uOpacity");
+  GLint opacityLoc = _tileOpacity;
   static const float NO_TINT[4] = {};
-  glUniform4fv(glGetUniformLocation(_tileProgram, "uTint"), 1, tint ? tint : NO_TINT);
+  glUniform4fv(_tileTint, 1, tint ? tint : NO_TINT);
   // A vector layer's main copy comes straight from its objects, sharp at any zoom
   if(_view && _view->sharpVectors && lay.kind == ELayerKind::Vector && dx == 0 && dy == 0) {
     glUniform1f(opacityLoc, lay.opacity / 255.f * mul);
@@ -249,8 +279,9 @@ void CanvasRenderer::drawLayer(const Layer& lay, int frame, double l, double t, 
       for(int tx = tx0; tx <= std::min(tx1, layer->tilesX() - 1); tx++) {
         const Tile* tile = layer->tileAt(frame, tx, ty);
         if(!tile) continue;
-        TexEntry& e = _textures[{ layer->id(), frame, tx, ty }];
+        TexEntry& e = _textures[tile];
         e.seenFrame = _frame;
+        e.seenAt = _now;
         if(!e.tex) {
           glGenTextures(1, &e.tex);
           glBindTexture(GL_TEXTURE_2D, e.tex);
@@ -265,7 +296,7 @@ void CanvasRenderer::drawLayer(const Layer& lay, int frame, double l, double t, 
             glGenerateMipmap(GL_TEXTURE_2D);
           }
         }
-        glUniform4f(glGetUniformLocation(_tileProgram, "uRect"), dx + float(tx * Tile::SIZE), dy + float(ty * Tile::SIZE), float(Tile::SIZE), float(Tile::SIZE));
+        glUniform4f(_tileRect, dx + float(tx * Tile::SIZE), dy + float(ty * Tile::SIZE), float(Tile::SIZE), float(Tile::SIZE));
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
       }
     }
@@ -274,6 +305,7 @@ void CanvasRenderer::drawLayer(const Layer& lay, int frame, double l, double t, 
 
 void CanvasRenderer::draw(const Document& doc, const CanvasView& v, const CanvasColors& colors) {
   _frame++;
+  _now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   _view = &v;
   glViewport(v.vpX, v.fbHeight - v.vpY - v.vpH, v.vpW, v.vpH);
   glEnable(GL_SCISSOR_TEST);
@@ -314,12 +346,6 @@ void CanvasRenderer::draw(const Document& doc, const CanvasView& v, const Canvas
   glBindSampler(0, zoomedOut ? _samplerLinear : _samplerNearest);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 
-  // Mark every existing tile as alive, so textures of removed tiles can be freed below
-  for(auto& layer : doc.layers)
-    for(int ty = 0; ty < layer->tilesY(); ty++)
-      for(int tx = 0; tx < layer->tilesX(); tx++)
-        if(layer->tile(tx, ty))
-          if(auto it = _textures.find({ layer->id(), doc.activeFrame, tx, ty }); it != _textures.end()) it->second.seenFrame = _frame;
 
   const OnionView& on = v.onion;
   static const float RED[4] = { 1.f, 0.25f, 0.25f, 0.6f }, BLUE[4] = { 0.25f, 0.45f, 1.f, 0.6f };
@@ -504,11 +530,7 @@ void CanvasRenderer::draw(const Document& doc, const CanvasView& v, const Canvas
   glUseProgram(0);
   glDisable(GL_SCISSOR_TEST);
 
-  // Free textures whose tile no longer exists (undone, deleted layer, closed document)
-  for(auto it = _textures.begin(); it != _textures.end();) {
-    if(it->second.seenFrame != _frame) { glDeleteTextures(1, &it->second.tex); it = _textures.erase(it); }
-    else ++it;
-  }
+  sweepTextures();
   for(auto it = _vectorViews.begin(); it != _vectorViews.end();) {
     if(it->second.seenFrame != _frame) { glDeleteTextures(1, &it->second.tex); it = _vectorViews.erase(it); }
     else ++it;

@@ -17,6 +17,10 @@ found = set()
 def add(s):
   found.add(bytes(s, 'utf-8').decode('unicode_escape').encode('latin-1').decode('utf-8'))
 
+# Strings the code builds at run time: the numbered tool commands ("Tool " + number, app/App.cpp)
+for number in range(10):
+  found.add('Tool ' + str(number))
+
 for folder in ('app', 'core', 'ui', 'platform', 'render'):
   for base, _, files in os.walk(os.path.join(ROOT, folder)):
     for f in files:

@@ -43,7 +43,7 @@ float contrastRatio(const ImVec4& fg, const ImVec4& bg) {
 #pragma region [ Tokens ]
 const std::vector<Theme::ColorToken>& Theme::colorTokens() {
   static const std::vector<ColorToken> list = {
-    { "bg", &Theme::bg }, { "surface", &Theme::surface }, { "raised", &Theme::raised }, { "line", &Theme::line },
+    { "bg", &Theme::bg }, { "header", &Theme::header }, { "surface", &Theme::surface }, { "raised", &Theme::raised }, { "line", &Theme::line },
     { "hover", &Theme::hover }, { "pressed", &Theme::pressed }, { "text", &Theme::text }, { "textMuted", &Theme::textMuted },
     { "accent", &Theme::accent }, { "accentHover", &Theme::accentHover }, { "onAccent", &Theme::onAccent },
     { "good", &Theme::good }, { "warn", &Theme::warn }, { "bad", &Theme::bad },
@@ -65,6 +65,7 @@ Theme Theme::dev() {
   Theme t;
   t.name = "Dev";
   t.bg = hexToColor("#1A1A1A"); t.surface = hexToColor("#212121"); t.raised = hexToColor("#2A2A2A");
+  t.header = hexToColor("#1A1A1A");
   t.line = hexToColor("#44475A"); t.hover = hexToColor("#525568"); t.pressed = hexToColor("#5E6178");
   t.text = hexToColor("#FFFFFF"); t.textMuted = hexToColor("#A3A3A3");
   t.accent = hexToColor("#8BE9FD"); t.accentHover = hexToColor("#A6EEFD"); t.onAccent = hexToColor("#1A1A1A");
@@ -79,6 +80,7 @@ Theme Theme::classic() {
   Theme t;
   t.name = "Classic";
   t.bg = hexToColor("#F6F6F6"); t.surface = hexToColor("#EDEDED"); t.raised = hexToColor("#D8D7D7");
+  t.header = hexToColor("#F6F6F6");
   t.line = hexToColor("#D1D1D1"); t.hover = hexToColor("#CBDEED"); t.pressed = hexToColor("#CCE4F7");
   t.text = hexToColor("#1B1B1B"); t.textMuted = hexToColor("#5D5D5D");
   t.accent = hexToColor("#0078D4"); t.accentHover = hexToColor("#1A86D9"); t.onAccent = hexToColor("#FFFFFF");
@@ -105,6 +107,8 @@ bool Theme::load(const std::string& path, std::string& error) {
       if(auto v = c->find(t.key); v != c->end() && v->is_string()) this->*t.member = hexToColor(v->get<std::string>());
     // Themes from before the grid token: the accent, faint
     if(!c->contains("grid")) grid = { accent.x, accent.y, accent.z, 0.3f };
+    // Themes from before the header token: the background, as headers were
+    if(!c->contains("header")) header = bg;
   }
   if(auto s = j.find("shape"); s != j.end() && s->is_object()) {
     for(auto& t : shapeTokens())
@@ -167,9 +171,9 @@ void Theme::apply(ImGuiStyle& style, float dpiScale) const {
   c[ImGuiCol_FrameBg] = raised;
   c[ImGuiCol_FrameBgHovered] = hover;
   c[ImGuiCol_FrameBgActive] = pressed;
-  c[ImGuiCol_TitleBg] = bg;
-  c[ImGuiCol_TitleBgActive] = bg;
-  c[ImGuiCol_TitleBgCollapsed] = bg;
+  c[ImGuiCol_TitleBg] = header;
+  c[ImGuiCol_TitleBgActive] = header;
+  c[ImGuiCol_TitleBgCollapsed] = header;
   c[ImGuiCol_MenuBarBg] = bg;
   c[ImGuiCol_ScrollbarBg] = surface;
   c[ImGuiCol_ScrollbarGrab] = line;
@@ -192,11 +196,11 @@ void Theme::apply(ImGuiStyle& style, float dpiScale) const {
   c[ImGuiCol_ResizeGripHovered] = hover;
   c[ImGuiCol_ResizeGripActive] = accent;
   c[ImGuiCol_InputTextCursor] = text;
-  c[ImGuiCol_Tab] = bg;
+  c[ImGuiCol_Tab] = header;
   c[ImGuiCol_TabHovered] = hover;
   c[ImGuiCol_TabSelected] = surface;
   c[ImGuiCol_TabSelectedOverline] = accent;
-  c[ImGuiCol_TabDimmed] = bg;
+  c[ImGuiCol_TabDimmed] = header;
   c[ImGuiCol_TabDimmedSelected] = surface;
   c[ImGuiCol_TabDimmedSelectedOverline] = line;
   c[ImGuiCol_DockingPreview] = alpha(accent, 0.4f);

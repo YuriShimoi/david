@@ -221,4 +221,15 @@ bool writeFileAtomic(const std::string& path, const std::vector<uint8_t>& bytes,
   return true;
 }
 
+bool readWholeFile(const std::string& path, std::vector<uint8_t>& bytes) {
+  std::ifstream in(pathFromUtf8(path), std::ios::binary | std::ios::ate);
+  if(!in) return false;
+  std::streamoff size = in.tellg();
+  if(size < 0) return false;
+  bytes.resize(size_t(size));
+  in.seekg(0);
+  if(bytes.empty()) return true;
+  return bool(in.read(reinterpret_cast<char*>(bytes.data()), std::streamsize(size)));
+}
+
 }

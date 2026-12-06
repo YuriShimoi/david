@@ -147,6 +147,11 @@ void App::removeTab(uint64_t id) {
 // Quitting asks about each changed image in turn; Cancel on any of them keeps David open
 void App::requestQuit() {
   commitTool();
+  // A save still writing: quit once it is done, so the question below sees the image as saved
+  if(_saveRunning) {
+    _quitAfterSave = true;
+    return;
+  }
   _quitAnswered.clear();
   quitNext();
 }
@@ -168,9 +173,10 @@ void App::quitNext() {
 
 #pragma region [ Tab strip ]
 // The open images along the top of the canvas, drawn behind the floating windows; its height is kept for the
-// canvas, which starts below it
+// canvas, which starts right below the tabs
 void App::drawTabBar(ImGuiDockNode* central) {
-  float height = ImGui::GetFrameHeight() + 4 * _dpi;
+  float top = 4 * _dpi;
+  float height = top + ImGui::GetFrameHeight();
   _tabBarHeight = height;
   ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking |
                            ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
@@ -178,9 +184,11 @@ void App::drawTabBar(ImGuiDockNode* central) {
                            ImGuiWindowFlags_NoNav;
   ImGui::SetNextWindowPos(central->Pos);
   ImGui::SetNextWindowSize({ central->Size.x, height });
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, { 4 * _dpi, 4 * _dpi });
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, { 4 * _dpi, top });
   ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
-  ImGui::PushStyleColor(ImGuiCol_WindowBg, _theme.bg);
+  // The strip is shorter than ImGui's smallest window: without this it grew, leaving a band above the canvas
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, { 1, 1 });
+  ImGui::PushStyleColor(ImGuiCol_WindowBg, _theme.header);
   int clicked = -1;
   uint64_t closing = 0;
   if(ImGui::Begin("##doctabs", nullptr, flags)) {
@@ -207,7 +215,7 @@ void App::drawTabBar(ImGuiDockNode* central) {
   }
   ImGui::End();
   ImGui::PopStyleColor();
-  ImGui::PopStyleVar(2);
+  ImGui::PopStyleVar(3);
   if(clicked >= 0) activateTab(clicked);
   if(closing) closeTab(closing);
 }

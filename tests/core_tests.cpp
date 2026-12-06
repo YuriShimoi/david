@@ -132,6 +132,34 @@ static void testHistoryCap() {
   CHECK(doc->modified());
 }
 
+static void pencilDot(Document& doc, int x) {
+  TileRecorder rec(doc.active());
+  rec.touchPixel(x, 0);
+  doc.active().set(x, 0, BLACK);
+  doc.history.push(doc, rec.finish("Pencil", ""));
+}
+
+// A background save marks clean the state its copy was taken at, not whatever the document is in by then
+static void testCleanAtState() {
+  auto doc = Document::blank(256, 256, WHITE);
+  pencilDot(*doc, 1);
+  uint64_t saved = doc->history.state();
+  pencilDot(*doc, 2);
+  doc->history.markCleanAt(saved);
+  CHECK(doc->modified());
+  doc->history.undo(*doc);
+  CHECK(!doc->modified());
+  doc->history.markCleanAt(doc->history.state());
+  CHECK(!doc->modified());
+  // An undone step replaced by a new one is gone: its state can't be clean any more
+  pencilDot(*doc, 3);
+  uint64_t dropped = doc->history.state();
+  doc->history.undo(*doc);
+  pencilDot(*doc, 4);
+  doc->history.markCleanAt(dropped);
+  CHECK(doc->modified());
+}
+
 static void testBlend() {
   CHECK(blendOver(WHITE, BLACK) == BLACK);
   CHECK(blendOver(BLACK, CLEAR) == BLACK);
@@ -652,6 +680,52 @@ static void testFilters() {
   CHECK(o.at(5, 5) == rgb(255, 0, 0));
 }
 
+// Damaged or oversized archives fail with an error instead of throwing, allocating wildly or writing junk
+static void testDamagedArchives() {
+  std::string err;
+  auto doc = Document::blank(4, 4, WHITE);
+  auto saved = saveImageBytes(*doc, "david", err, {});
+  std::vector<zip::Entry> entries;
+  CHECK(!saved.empty() && zip::read(saved, entries, err));
+  zip::Entry* meta = nullptr;
+  for(auto& e : entries) {
+    if(e.name == "doc.json") meta = &e;
+  }
+  CHECK(meta != nullptr);
+  if(meta) {
+    std::string text(meta->data.begin(), meta->data.end());
+    // "width": 4 becomes "width": "4"
+    size_t key = text.find("\"width\":");
+    CHECK(key != std::string::npos);
+    size_t value = text.find_first_of("0123456789", key);
+    size_t end = text.find_first_not_of("0123456789", value);
+    text.insert(end, "\"");
+    text.insert(value, "\"");
+    meta->data.assign(text.begin(), text.end());
+    err.clear();
+    auto broken = loadImageBytes(zip::write(entries), "david", err);
+    CHECK(!broken && err.find("damaged") != std::string::npos);
+  }
+
+  // An entry that claims 4 GB from 10 bytes
+  std::vector<zip::Entry> one = { { "a.txt", std::vector<uint8_t>(5000, 'a') } };
+  auto bytes = zip::write(one);
+  size_t central = 0;
+  for(size_t i = 0; i + 4 <= bytes.size(); i++) {
+    if(bytes[i] == 'P' && bytes[i + 1] == 'K' && bytes[i + 2] == 1 && bytes[i + 3] == 2) central = i;
+  }
+  for(int k = 0; k < 4; k++) bytes[central + 24 + k] = 0xFF;
+  std::vector<zip::Entry> back;
+  CHECK(central > 0 && !zip::read(bytes, back, err) && err.find("bad size") != std::string::npos);
+
+  // 65,536 entries need zip64: nothing is written
+  std::vector<zip::Entry> many(65536);
+  for(size_t i = 0; i < many.size(); i++) many[i].name = std::to_string(i);
+  CHECK(zip::write(many).empty());
+  err.clear();
+  CHECK(!zip::writeFile("unused.zip", many, err) && err == zip::TOO_BIG);
+}
+
 static void testDither(const std::filesystem::path& dir) {
   // 50% gray between black and white, matched in sRGB
   Image img(64, 64, rgb(128, 128, 128));
@@ -722,6 +796,8 @@ static void testDither(const std::filesystem::path& dir) {
   std::vector<zip::Entry> big = { { "a.txt", std::vector<uint8_t>(5000, 'a') } };
   auto bytes = zip::write(big);
   CHECK(bytes.size() < 1000 && zip::read(bytes, back = {}, err) && back[0].data == big[0].data);
+  testDamagedArchives();
+  testCleanAtState();
 }
 
 static void testAnimation(const std::filesystem::path& dir) {
@@ -964,6 +1040,22 @@ static void testVector() {
     CHECK(g.children.size() == 2 && g.children[0].fill.color == Color{ 0, 255, 0, 255 }.pack() && g.xf.a == 2);
     DRect ab = bounds(plain.objects[1], true);
     CHECK(std::abs(ab.x1 - 20) < 0.5 && std::abs(ab.y0 + 10) < 0.5);
+  }
+  // An icon of the icon sets: a 512-unit viewBox with no size, a solid face and a faded one, drawn at 24 px
+  {
+    svg::ReadResult icon;
+    CHECK(svg::read(R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+      <path fill="currentColor" fill-rule="evenodd" d="M0 0 H256 V512 H0 Z"/>
+      <path fill="currentColor" fill-opacity="0.5" fill-rule="evenodd" d="M300 0 H512 V512 H300 Z"/></svg>)", icon, err));
+    VecTree drawing;
+    drawing.objects = icon.objects;
+    std::vector<uint32_t> px;
+    double fit = 24.0 / 512.0;
+    renderVector(drawing, Affine::scaling(fit, fit), 24, 24, px);
+    CHECK(px.size() == 24 * 24 && (px[12 * 24 + 4] >> 24) == 255);
+    uint32_t faded = px[12 * 24 + 20] >> 24;
+    CHECK(faded > 100 && faded < 160);
+    CHECK((px[12 * 24 + 13] >> 24) == 0);
   }
   // .david keeps the objects next to the pixels
   auto bytes = saveImageBytes(*doc, "david", err);

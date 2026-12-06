@@ -88,6 +88,8 @@ public:
   const std::vector<ModWindow>& windows() const { return _windows; }
   // Opens or closes a window by "<mod>/<id>" (david.openWindow / closeWindow)
   std::function<void(const std::string& key, bool open)> showWindow;
+  // Runs before a mod loads or unloads: work on other threads may be using the registries it changes
+  std::function<void()> beforeChange;
 
   // A one-off Lua script on a document (CLI --script): `david.image` is the document, `david.args` the arguments
   bool runScript(const std::string& path, Document& doc, const std::map<std::string, std::string>& args, const EffectEnv& env, std::string& error);

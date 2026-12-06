@@ -19,6 +19,8 @@ std::filesystem::path pathFromUtf8(const std::string& utf8);
 std::string pathToUtf8(const std::filesystem::path& p);
 // Writes to path.tmp, then renames over path
 bool writeFileAtomic(const std::string& path, const std::vector<uint8_t>& bytes, std::string& error);
+// The whole file in one read; false when it can't be opened or read
+bool readWholeFile(const std::string& path, std::vector<uint8_t>& bytes);
 
 namespace png {
   // Any PNG (palette, gray, 16-bit, interlaced) becomes one RGBA8 layer

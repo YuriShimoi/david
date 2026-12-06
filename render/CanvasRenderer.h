@@ -7,6 +7,7 @@ namespace david {
 
 class Document;
 class Layer;
+class Tile;
 
 struct CanvasColors {
   float canvasBg[4], checkerA[4], checkerB[4], grid[4], customGrid[4];
@@ -53,21 +54,21 @@ public:
   size_t textureBytes() const { return _textures.size() * size_t(256 * 256 * 4) * 4 / 3; }
 
 private:
+  // One texture per tile, keyed by the tile itself, so linked cels share it. A freed tile's address can come
+  // back as a new tile: the global revision tells them apart.
   struct TexEntry {
     GLuint tex = 0;
     uint64_t revision = 0;
     uint64_t seenFrame = 0;
+    double seenAt = 0;
   };
-  struct Key {
-    uint64_t layer;
-    int frame, tx, ty;
-    bool operator==(const Key&) const = default;
-  };
-  struct KeyHash {
-    size_t operator()(const Key& k) const { return std::hash<uint64_t>()(k.layer * 0x9E3779B97F4A7C15ull ^ (uint64_t(k.frame) << 40 | uint64_t(k.ty) << 20 | uint32_t(k.tx))); }
-  };
+  // Textures not drawn stay a while (animation frames come back around), within a budget
+  static constexpr size_t TEXTURE_BUDGET = 384;
+  static constexpr double TEXTURE_IDLE_SECONDS = 5.0;
+  void sweepTextures();
 
   GLuint _tileProgram = 0, _checkerProgram = 0, _gridProgram = 0;
+  GLint _tileRect = -1, _tileOpacity = -1, _tileTint = -1;
   // One layer's frame; mul scales its opacity and tint (rgb, amount) recolors it (onion views)
   void drawLayer(const Layer& layer, int frame, double l, double t, double r, double b, float dx, float dy, float mul = 1, const float* tint = nullptr);
   // Blend-mode compositing: each layer is drawn alone into _layerFbo, then blended into the accumulator
@@ -90,7 +91,8 @@ private:
   GLuint _vao = 0, _vbo = 0;
   GLuint _samplerNearest = 0, _samplerLinear = 0;
   uint64_t _frame = 0;
-  std::unordered_map<Key, TexEntry, KeyHash> _textures;
+  double _now = 0;
+  std::unordered_map<const Tile*, TexEntry> _textures;
 };
 
 }

@@ -156,6 +156,7 @@ bool ModHost::reload(const std::string& id) {
 bool ModHost::load(ModInfo& m) {
   // A bad mod.json stays an error until the file changes
   if(!m.error.empty()) return false;
+  if(beforeChange) beforeChange();
   m.provides.clear();
   auto l = std::make_unique<Loaded>();
   l->watched[m.dir + "mod.json"] = mtime(m.dir + "mod.json");
@@ -175,6 +176,7 @@ bool ModHost::load(ModInfo& m) {
 }
 
 void ModHost::unload(ModInfo& m) {
+  if(beforeChange) beforeChange();
   // What the mod registered goes first, while its code is still there
   unregisterEffects(m.id);
   unregisterFormats(m.id);

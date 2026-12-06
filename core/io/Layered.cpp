@@ -92,18 +92,28 @@ CelPngs encodeCels(const Document& d, bool anim, int level, bool withMerged) {
   // The merged image is the biggest job, so it goes first
   int first = withMerged ? 1 : 0;
   int count = int(jobs.size()) + first;
+  SaveProgress* progress = currentSaveProgress();
+  if(progress) progress->total += count;
   parallelFor(count, [&](int index) {
-    if(index < first) {
-      out.merged = png::encodeFlat(d);
-      return;
+    if(index < first) out.merged = png::encodeFlat(d);
+    else {
+      const Job& job = jobs[index - first];
+      out.cels[job.layer][job.frame] = png::encodeLayer(*d.layers[job.layer], job.frame, level);
     }
-    const Job& job = jobs[index - first];
-    out.cels[job.layer][job.frame] = png::encodeLayer(*d.layers[job.layer], job.frame, level);
+    if(progress) progress->done++;
   });
   return out;
 }
 
 // fast: quick PNG compression and no merged image (autosave)
+// The archive, or an error when it is too big to write
+static std::vector<uint8_t> archive(const std::vector<zip::Entry>& entries, const std::vector<std::string>& stored,
+                                    std::string& error) {
+  std::vector<uint8_t> bytes = zip::write(entries, stored);
+  if(bytes.empty()) error = zip::TOO_BIG;
+  return bytes;
+}
+
 std::vector<uint8_t> davidSave(const Document& d, std::string& error, bool fast = false) {
   const int FAST_LEVEL = 1;
   int level = fast ? FAST_LEVEL : -1;
@@ -179,9 +189,9 @@ std::vector<uint8_t> davidSave(const Document& d, std::string& error, bool fast 
   j["layers"] = layers;
   std::string text = j.dump(2);
   entries.insert(entries.begin(), { "doc.json", std::vector<uint8_t>(text.begin(), text.end()) });
-  if(fast) return zip::write(entries, pngNames(entries));
+  if(fast) return archive(entries, pngNames(entries), error);
   entries.push_back({ "merged.png", std::move(merged) });
-  return zip::write(entries, {});
+  return archive(entries, {}, error);
 }
 
 // What every layer of one .david file loads from
@@ -405,10 +415,13 @@ std::vector<uint8_t> oraSave(const Document& d, std::string& error) {
   std::vector<std::vector<uint8_t>> layerPngs(static_cast<size_t>(layerCount));
   std::vector<uint8_t> mergedPng;
   std::vector<uint32_t> flat;
+  SaveProgress* progress = currentSaveProgress();
+  if(progress) progress->total += layerCount + EXTRA_JOBS;
   parallelFor(layerCount + EXTRA_JOBS, [&](int index) {
     if(index == 0) mergedPng = png::encodeFlat(d);
     else if(index == 1) flat = flattenPixels(d);
     else layerPngs[size_t(index - EXTRA_JOBS)] = png::encodeLayer(*d.layers[size_t(index - EXTRA_JOBS)]);
+    if(progress) progress->done++;
   });
   // stack.xml lists the top layer first
   for(int i = int(d.layers.size()) - 1; i >= 0; i--) {
@@ -434,7 +447,7 @@ std::vector<uint8_t> oraSave(const Document& d, std::string& error) {
     int sy = std::min(d.height() - 1, int(y / k));
     for(int x = 0; x < tw; x++) row[x] = flat[size_t(sy) * d.width() + std::min(d.width() - 1, int(x / k))];
   }) });
-  return zip::write(entries, { "mimetype" });
+  return archive(entries, { "mimetype" }, error);
 }
 
 std::unique_ptr<Document> oraLoad(const std::vector<uint8_t>& bytes, std::string& error) {

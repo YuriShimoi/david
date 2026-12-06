@@ -11,6 +11,16 @@
 
 namespace david {
 
+static thread_local SaveProgress* t_saveProgress = nullptr;
+
+void reportSaveProgress(SaveProgress* progress) {
+  t_saveProgress = progress;
+}
+
+SaveProgress* currentSaveProgress() {
+  return t_saveProgress;
+}
+
 static std::vector<FileFormat>& registry() {
   static std::vector<FileFormat> list;
   return list;
@@ -55,13 +65,18 @@ std::unique_ptr<Document> loadImageBytes(const std::vector<uint8_t>& bytes, cons
   for(auto& c : formats()) if(c.load && c.sniff && c.sniff(bytes)) { f = &c; break; }
   if(!f) f = formatFor(extHint);
   if(!f || !f->load) { error = "unknown image format"; return nullptr; }
-  return f->load(bytes, error);
+  // A damaged file can hold fields of the wrong type: the readers' throws end here, not in the app
+  try {
+    return f->load(bytes, error);
+  } catch(const std::exception& e) {
+    error = std::string("damaged file (") + e.what() + ")";
+    return nullptr;
+  }
 }
 
 std::unique_ptr<Document> loadImage(const std::string& path, std::string& error) {
-  std::ifstream in(pathFromUtf8(path), std::ios::binary);
-  if(!in) { error = "can't open file"; return nullptr; }
-  std::vector<uint8_t> bytes{ std::istreambuf_iterator<char>(in), {} };
+  std::vector<uint8_t> bytes;
+  if(!readWholeFile(path, bytes)) { error = "can't open file"; return nullptr; }
   auto doc = loadImageBytes(bytes, path, error);
   if(doc) doc->path = path;
   return doc;

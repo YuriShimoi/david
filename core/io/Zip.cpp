@@ -13,6 +13,11 @@ static uint32_t u32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | u
 static void put16(std::vector<uint8_t>& o, uint32_t v) { o.push_back(uint8_t(v)); o.push_back(uint8_t(v >> 8)); }
 static void put32(std::vector<uint8_t>& o, uint32_t v) { put16(o, v & 0xFFFF); put16(o, v >> 16); }
 
+const uint64_t MAX_DEFLATE_RATIO = 1032;
+// Without zip64 every offset and size must fit in 32 bits, and the entry count in 16
+const uint64_t MAX_ZIP_BYTES = 0xFFFFFFFFull;
+const size_t MAX_ZIP_ENTRIES = 0xFFFF;
+
 static bool inflateRaw(const uint8_t* src, size_t n, size_t outSize, std::vector<uint8_t>& out) {
   out.resize(outSize);
   z_stream z{};
@@ -58,6 +63,9 @@ bool read(const std::vector<uint8_t>& b, std::vector<Entry>& out, std::string& e
     size_t data = local + 30 + u16(&b[local + 26]) + u16(&b[local + 28]);
     if(data + csize > b.size()) { error = "truncated entry " + name; return false; }
     if(method != 0 && method != 8) { error = "unsupported compression in " + name; return false; }
+    // A damaged entry can claim any size: deflate packs at most ~1032 to 1
+    uint64_t largest = method == 8 ? uint64_t(csize) * MAX_DEFLATE_RATIO + 1024 : csize;
+    if(usize > largest) { error = "bad size for " + name; return false; }
     out.push_back({ name, {} });
     pending.push_back({ data, csize, usize, method == 8 });
   }
@@ -80,9 +88,8 @@ bool read(const std::vector<uint8_t>& b, std::vector<Entry>& out, std::string& e
 }
 
 bool readFile(const std::string& path, std::vector<Entry>& out, std::string& error) {
-  std::ifstream in(pathFromUtf8(path), std::ios::binary);
-  if(!in) { error = "can't open " + path; return false; }
-  std::vector<uint8_t> bytes{ std::istreambuf_iterator<char>(in), {} };
+  std::vector<uint8_t> bytes;
+  if(!readWholeFile(path, bytes)) { error = "can't open " + path; return false; }
   return read(bytes, out, error);
 }
 
@@ -117,7 +124,16 @@ static Packed pack(const Entry& e, bool keepAsIs) {
   return p;
 }
 
+static bool fitsWithoutZip64(const std::vector<Entry>& entries) {
+  if(entries.size() > MAX_ZIP_ENTRIES) return false;
+  for(const Entry& e : entries) {
+    if(e.data.size() > MAX_ZIP_BYTES) return false;
+  }
+  return true;
+}
+
 std::vector<uint8_t> write(const std::vector<Entry>& entries, const std::vector<std::string>& stored) {
+  if(!fitsWithoutZip64(entries)) return {};
   // Every entry is deflated on all cores first, then laid out in order
   std::vector<Packed> packed(entries.size());
   parallelFor(int(entries.size()), [&](int index) {
@@ -131,6 +147,7 @@ std::vector<uint8_t> write(const std::vector<Entry>& entries, const std::vector<
     uint32_t crc = packed[i].crc;
     bool store = packed[i].store;
     const std::vector<uint8_t>& data = store ? e.data : packed[i].body;
+    if(o.size() + data.size() + e.name.size() + 30 > MAX_ZIP_BYTES) return {};
     uint32_t offset = uint32_t(o.size());
     put32(o, 0x04034b50); put16(o, 20); put16(o, 0); put16(o, store ? 0 : 8); put16(o, 0); put16(o, 0x21);
     put32(o, crc); put32(o, uint32_t(data.size())); put32(o, uint32_t(e.data.size()));
@@ -143,6 +160,7 @@ std::vector<uint8_t> write(const std::vector<Entry>& entries, const std::vector<
     put16(cd, uint32_t(e.name.size())); put16(cd, 0); put16(cd, 0); put16(cd, 0); put16(cd, 0); put32(cd, 0); put32(cd, offset);
     cd.insert(cd.end(), e.name.begin(), e.name.end());
   }
+  if(o.size() + cd.size() + 22 > MAX_ZIP_BYTES) return {};
   uint32_t cdOff = uint32_t(o.size());
   o.insert(o.end(), cd.begin(), cd.end());
   put32(o, 0x06054b50); put16(o, 0); put16(o, 0); put16(o, uint32_t(entries.size())); put16(o, uint32_t(entries.size()));
@@ -152,6 +170,7 @@ std::vector<uint8_t> write(const std::vector<Entry>& entries, const std::vector<
 
 bool writeFile(const std::string& path, const std::vector<Entry>& entries, std::string& error, const std::vector<std::string>& stored) {
   auto bytes = write(entries, stored);
+  if(bytes.empty()) { error = TOO_BIG; return false; }
   std::ofstream out(pathFromUtf8(path), std::ios::binary);
   if(!out) { error = "can't write " + path; return false; }
   out.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));

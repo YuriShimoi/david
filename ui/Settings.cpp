@@ -14,6 +14,7 @@ static json toJson(const Settings& s) {
   const ToolSettings& t = s.tools;
   json j;
   j["theme"] = s.theme;
+  j["iconSet"] = s.iconSet;
   j["systemAccent"] = s.systemAccent;
   j["tools"] = {
     { "brushSize", t.brushSize }, { "antialias", t.antialias }, { "pressureSize", t.pressureSize },
@@ -41,6 +42,7 @@ static json toJson(const Settings& s) {
   j["language"] = s.language;
   j["floatingWindows"] = s.floatingWindows;
   j["toolNumbers"] = s.toolNumbers;
+  j["toolStripSide"] = s.toolStripSide;
   j["selectKeyCycles"] = s.selectKeyCycles;
   j["floatRects"] = s.floatRects;
   j["colors"] = { { "square", s.colorSquare }, { "advanced", s.colorAdvanced } };
@@ -83,10 +85,12 @@ bool Settings::load(const std::string& path, std::string& error) {
     return false;
   }
   read(j, "theme", theme);
+  read(j, "iconSet", iconSet);
   read(j, "systemAccent", systemAccent);
   read(j, "language", language);
   read(j, "floatingWindows", floatingWindows);
   read(j, "toolNumbers", toolNumbers);
+  read(j, "toolStripSide", toolStripSide);
   read(j, "selectKeyCycles", selectKeyCycles);
   read(j, "floatRects", floatRects);
   if(auto c = j.find("colors"); c != j.end() && c->is_object()) { read(*c, "square", colorSquare); read(*c, "advanced", colorAdvanced); }

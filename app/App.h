@@ -3,6 +3,7 @@
 #include "core/Actions.h"
 #include "core/Animation.h"
 #include "core/io/Anim.h"
+#include "core/io/Formats.h"
 #include <map>
 #include "core/Color.h"
 #include "core/Text.h"
@@ -33,6 +34,9 @@
 struct ImGuiDockNode;
 
 namespace david {
+
+// Pixel memory of every layer (autosave and save decide from it)
+size_t imageBytes(const Document& doc);
 
 bool paramWidget(const EffectParam& p, ParamValues& v, float dpi, const std::function<void(const std::string&)>& browse);
 
@@ -190,6 +194,34 @@ private:
     std::string time;  // the newest copy's
   } _offer;
   #pragma endregion
+
+  #pragma region [ Background save ]
+  // Big images are written by a worker from a copy, so David keeps drawing and shows progress while it saves
+  struct SaveJob {
+    std::string path;
+    std::string error;
+    std::string name;          // shown next to the progress bar
+    uint64_t tabId = 0;
+    uint64_t state = 0;        // the history state the copy was taken at
+    uint64_t started = 0;
+    std::function<void()> after;
+    bool ok = false;
+  };
+  static constexpr size_t BACKGROUND_SAVE_MB = 64;
+  void saveInBackground(const std::string& path, std::function<void()> after);
+  // Called every frame: takes the worker's result once it is done
+  void pollBackgroundSave();
+  // Blocks until a running save is done (a second save, quitting)
+  void waitForBackgroundSave();
+  void finishBackgroundSave();
+  void drawSaveProgress();
+  std::thread _saveThread;
+  std::atomic<bool> _saveRunning = false;
+  SaveProgress _saveProgress;
+  SaveJob _saveJob;
+  bool _quitAfterSave = false;
+  size_t _backgroundSaveMb = BACKGROUND_SAVE_MB;  // dev flag --background-save-mb: 0 = every save
+  #pragma endregion
   LayerProps _propsBefore;
   char _propsName[128] = {};
   #pragma endregion
@@ -204,6 +236,7 @@ private:
   void drawSettings();
   void settingsAppearance();
   void settingsTools();
+  void toolStripSideCombo();
   void settingsCanvas();
   void settingsBeta();
   void settingsShortcuts();
@@ -431,6 +464,7 @@ private:
   uint64_t _selectTabId = 0;          // a tab picked by code: the tab strip shows it on the next frame
   std::set<uint64_t> _quitAnswered;   // changed images already asked about while quitting
   float _tabBarHeight = 0;
+
   int tabIndex(uint64_t id) const;
   Document& tabDoc(int index);
   std::string tabName(int index);
@@ -448,7 +482,8 @@ private:
   void drawTabBar(ImGuiDockNode* central);
   #pragma endregion
   void openFile(const std::string& path);
-  bool saveTo(const std::string& path);
+  // Saves the active image; `after` runs once the file is written (at once, or when a background save ends)
+  bool saveTo(const std::string& path, std::function<void()> after = nullptr);
   void save();
   void saveAs();
   void showOpenDialog();
