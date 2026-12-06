@@ -39,6 +39,8 @@ public:
   // The clean index is the step the file was last saved at; -1 when that step was dropped
   void markClean() { _cleanIndex = _index; }
   bool isClean() const { return _cleanIndex == _index; }
+  // Unsaved no matter the step (a document restored from an autosave)
+  void markDirty() { _cleanIndex = -1; }
 
   size_t bytes() const { return _bytes; }
   void setCap(size_t bytes) { _cap = bytes; }

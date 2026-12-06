@@ -1,5 +1,6 @@
 #include "core/io/Zip.h"
 #include "core/io/Png.h"
+#include "core/Parallel.h"
 #include <zlib.h>
 #include <algorithm>
 #include <fstream>
@@ -35,6 +36,15 @@ bool read(const std::vector<uint8_t>& b, std::vector<Entry>& out, std::string& e
   }
   if(eocd == std::string::npos) { error = "not a zip file"; return false; }
   uint32_t count = u16(&b[eocd + 10]), cdOff = u32(&b[eocd + 16]);
+  // The directory is read in order; the entries inflate on all cores afterwards
+  struct Pending {
+    size_t data;
+    uint32_t csize;
+    uint32_t usize;
+    bool deflated;
+  };
+  std::vector<Pending> pending;
+  size_t first = out.size();
   size_t p = cdOff;
   for(uint32_t i = 0; i < count; i++) {
     if(p + 46 > b.size() || u32(&b[p]) != 0x02014b50) { error = "bad central directory"; return false; }
@@ -47,11 +57,24 @@ bool read(const std::vector<uint8_t>& b, std::vector<Entry>& out, std::string& e
     if(local + 30 > b.size() || u32(&b[local]) != 0x04034b50) { error = "bad local header for " + name; return false; }
     size_t data = local + 30 + u16(&b[local + 26]) + u16(&b[local + 28]);
     if(data + csize > b.size()) { error = "truncated entry " + name; return false; }
-    Entry e{ name, {} };
-    if(method == 0) e.data.assign(b.begin() + data, b.begin() + data + csize);
-    else if(method == 8) { if(!inflateRaw(&b[data], csize, usize, e.data)) { error = "can't inflate " + name; return false; } }
-    else { error = "unsupported compression in " + name; return false; }
-    out.push_back(std::move(e));
+    if(method != 0 && method != 8) { error = "unsupported compression in " + name; return false; }
+    out.push_back({ name, {} });
+    pending.push_back({ data, csize, usize, method == 8 });
+  }
+  std::vector<char> failed(pending.size(), 0);
+  parallelFor(int(pending.size()), [&](int index) {
+    const Pending& job = pending[size_t(index)];
+    Entry& e = out[first + size_t(index)];
+    if(!job.deflated) {
+      e.data.assign(b.begin() + job.data, b.begin() + job.data + job.csize);
+      return;
+    }
+    if(!inflateRaw(&b[job.data], job.csize, job.usize, e.data)) failed[size_t(index)] = 1;
+  });
+  for(size_t i = 0; i < failed.size(); i++) {
+    if(!failed[i]) continue;
+    error = "can't inflate " + out[first + i].name;
+    return false;
   }
   return true;
 }
@@ -63,27 +86,51 @@ bool readFile(const std::string& path, std::vector<Entry>& out, std::string& err
   return read(bytes, out, error);
 }
 
+// One entry deflated, its checksum, or "store" when deflating doesn't make it smaller
+struct Packed {
+  uint32_t crc = 0;
+  bool store = true;
+  std::vector<uint8_t> body;
+};
+
+static Packed pack(const Entry& e, bool keepAsIs) {
+  Packed p;
+  p.crc = uint32_t(crc32(0, e.data.data(), uInt(e.data.size())));
+  p.store = keepAsIs || e.data.empty();
+  if(p.store) return p;
+  const uLong SLACK = 64;
+  p.body.resize(compressBound(uLong(e.data.size())) + SLACK);
+  z_stream z{};
+  deflateInit2(&z, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY);
+  z.next_in = const_cast<Bytef*>(e.data.data());
+  z.avail_in = uInt(e.data.size());
+  z.next_out = p.body.data();
+  z.avail_out = uInt(p.body.size());
+  deflate(&z, Z_FINISH);
+  p.body.resize(z.total_out);
+  deflateEnd(&z);
+  // Not worth it: store instead
+  if(p.body.size() >= e.data.size()) {
+    p.store = true;
+    p.body.clear();
+  }
+  return p;
+}
+
 std::vector<uint8_t> write(const std::vector<Entry>& entries, const std::vector<std::string>& stored) {
+  // Every entry is deflated on all cores first, then laid out in order
+  std::vector<Packed> packed(entries.size());
+  parallelFor(int(entries.size()), [&](int index) {
+    const Entry& e = entries[size_t(index)];
+    bool keepAsIs = std::find(stored.begin(), stored.end(), e.name) != stored.end();
+    packed[size_t(index)] = pack(e, keepAsIs);
+  });
   std::vector<uint8_t> o, cd;
-  for(auto& e : entries) {
-    uint32_t crc = uint32_t(crc32(0, e.data.data(), uInt(e.data.size())));
-    bool store = std::find(stored.begin(), stored.end(), e.name) != stored.end() || e.data.empty();
-    std::vector<uint8_t> body;
-    if(!store) {
-      body.resize(compressBound(uLong(e.data.size())) + 64);
-      z_stream z{};
-      deflateInit2(&z, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY);
-      z.next_in = const_cast<Bytef*>(e.data.data());
-      z.avail_in = uInt(e.data.size());
-      z.next_out = body.data();
-      z.avail_out = uInt(body.size());
-      deflate(&z, Z_FINISH);
-      body.resize(z.total_out);
-      deflateEnd(&z);
-      // Not worth it: store instead
-      if(body.size() >= e.data.size()) store = true;
-    }
-    const std::vector<uint8_t>& data = store ? e.data : body;
+  for(size_t i = 0; i < entries.size(); i++) {
+    const Entry& e = entries[i];
+    uint32_t crc = packed[i].crc;
+    bool store = packed[i].store;
+    const std::vector<uint8_t>& data = store ? e.data : packed[i].body;
     uint32_t offset = uint32_t(o.size());
     put32(o, 0x04034b50); put16(o, 20); put16(o, 0); put16(o, store ? 0 : 8); put16(o, 0); put16(o, 0x21);
     put32(o, crc); put32(o, uint32_t(data.size())); put32(o, uint32_t(e.data.size()));

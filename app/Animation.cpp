@@ -508,7 +508,7 @@ void App::drawAnimDialogs() {
     if(ok && sheet) {
       std::string err;
       auto doc2 = documentFromSheet(*sheet, o, err);
-      if(doc2) { commitTool(); setDocument(std::move(doc2)); _cfg.showTimeline = true; }
+      if(doc2) { openDocument(std::move(doc2)); _cfg.showTimeline = true; }
       else { _error = err; _popup = "error"; }
     }
     if(ok || cancel) { ImGui::CloseCurrentPopup(); _import.sheet.reset(); }

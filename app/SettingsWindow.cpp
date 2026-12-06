@@ -365,6 +365,14 @@ void App::settingsTools() {
   ImGui::SameLine();
   iconToggle(ICON_FA_DROPLET, t.pressureOpacity, "Opacity", _theme);
 
+  sectionHeader(tr("Tool strip"), _boldFont, _theme);
+  rowLabel(tr("Number keys"), col);
+  ImGui::Checkbox("##toolNumbers", &_cfg.toolNumbers);
+  ImGui::SetItemTooltip("%s", tr("Keys 1 to 0 pick the first ten tools, numbered on their buttons"));
+  rowLabel(tr("S cycles selections"), col);
+  ImGui::Checkbox("##selectKeyCycles", &_cfg.selectKeyCycles);
+  ImGui::SetItemTooltip("%s", tr("Pressing S again moves through the selection shapes, Magic Wand and Polygon Lasso"));
+
   sectionHeader(tr("Fill"), _boldFont, _theme);
   rowLabel(tr("Tolerance"), col);
   ImGui::SetNextItemWidth(w);
@@ -461,6 +469,13 @@ void App::settingsCanvas() {
   rowLabel(tr("Memory"), col);
   ImGui::SetNextItemWidth(w);
   if(ImGui::SliderInt("##mem", &_cfg.historyMb, 64, 8192, "%d MB", ImGuiSliderFlags_Logarithmic)) _doc->history.setCap(size_t(_cfg.historyMb) << 20);
+
+  sectionHeader(tr("Autosave"), _boldFont, _theme);
+  rowLabel(tr("Every"), col);
+  ImGui::SetNextItemWidth(w);
+  const char* every = _cfg.autosaveMinutes ? "%d min" : tr("Off");
+  ImGui::SliderInt("##autosave", &_cfg.autosaveMinutes, 0, 30, every);
+  ImGui::SetItemTooltip("%s", tr("A copy offered back if David closes unexpectedly"));
 
   sectionHeader(tr("New image"), _boldFont, _theme);
   rowLabel(tr("Size"), col);

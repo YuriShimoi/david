@@ -120,9 +120,7 @@ void App::importSvg(const std::string& path, bool newDocument) {
   if(newDocument) {
     auto doc = svg::loadDocument(text, err);
     if(!doc) { showError(std::string(tr("Couldn't open the SVG:")) + " " + err); return; }
-    // std::function wants a copyable action: the document rides in a shared holder
-    auto holder = std::make_shared<std::unique_ptr<Document>>(std::move(doc));
-    confirmDiscard([this, holder] { if(*holder) setDocument(std::move(*holder)); });
+    openDocument(std::move(doc));
     return;
   }
   svg::ReadResult r;

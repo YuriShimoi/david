@@ -38,6 +38,8 @@ std::unique_ptr<Document> loadImage(const std::string& path, std::string& error)
 // The format comes from the bytes (signature), or from extHint when they don't say
 std::unique_ptr<Document> loadImageBytes(const std::vector<uint8_t>& bytes, const std::string& extHint, std::string& error);
 bool saveImage(const Document& doc, const std::string& path, std::string& error, const SaveOptions& opts = {});
+// A .david file written for speed over size (autosave); safe to call off the main thread
+std::vector<uint8_t> davidSaveFast(const Document& doc, std::string& error);
 std::vector<uint8_t> saveImageBytes(const Document& doc, const std::string& ext, std::string& error, const SaveOptions& opts = {});
 
 // One layer from straight RGBA pixels

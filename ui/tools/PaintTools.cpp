@@ -17,6 +17,7 @@
 #include "ui/Theme.h"
 #include <SDL3/SDL_mouse.h>
 #include <algorithm>
+#include <map>
 #include <cmath>
 
 namespace david {
@@ -216,6 +217,7 @@ public:
     _stroke = makeStroke(h, EInk::Paint, in, true);
     _x = int(std::floor(in.x)); _y = int(std::floor(in.y));
     _path.clear();
+    _visits.clear();
     line(h, _x, _y);
   }
 
@@ -303,18 +305,24 @@ private:
     return o;
   }
   std::vector<std::pair<int, int>> _path;  // the last pixels, for the pixel-perfect rule
+  std::map<std::pair<int, int>, int> _visits;  // how many times the stroke passed each pixel
 
   void plot(ToolHost& h, int x, int y) {
     if(!_path.empty() && _path.back() == std::pair(x, y)) return;
     _stroke->cover(x, y, 255);
     _path.push_back({ x, y });
-    // Pixel-perfect (Aseprite's rule): the middle of three pixels that make an L corner goes back
+    _visits[{ x, y }]++;
+    // Pixel-perfect (Aseprite's rule): the middle of three pixels that make an L corner goes back, unless the
+    // stroke passed it before (going back over a pixel and turning must not erase what was drawn there)
     if(h.settings().pixelPerfect && _path.size() >= 3) {
       auto [ax, ay] = _path[_path.size() - 3];
       auto [bx, by] = _path[_path.size() - 2];
       auto [cx, cy] = _path.back();
-      if((ax == bx || ay == by) && (cx == bx || cy == by) && ax != cx && ay != cy) {
+      bool corner = (ax == bx || ay == by) && (cx == bx || cy == by) && ax != cx && ay != cy;
+      bool passedOnce = _visits[{ bx, by }] == 1;
+      if(corner && passedOnce) {
         _stroke->uncover(bx, by);
+        _visits[{ bx, by }] = 0;
         _path.erase(_path.end() - 2);
       }
     }

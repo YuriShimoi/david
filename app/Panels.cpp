@@ -113,16 +113,37 @@ bool App::beginPanel(int which, const char* icon, const char* name, const char* 
     float w = inner + st.WindowPadding.x * 2 + st.ScrollbarSize;
     ImGui::SetNextWindowSizeConstraints({ w, fh * 4 }, { w, FLT_MAX });
   }
+  // Floating windows: snapped before Begin, so the frame and its contents move together; the same border
+  // as the Settings window
+  if(_cfg.floatingWindows) {
+    snapFloating(which, id);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, _theme.dialogBorder());
+  }
   bool visible = ImGui::Begin(title.c_str(), open, flags);
+  if(_cfg.floatingWindows) {
+    ImGui::PopStyleVar();
+    keepFloatingRect(which);
+  }
   _panelWidth[which] = ImGui::GetWindowWidth();
-  if(_cfg.floatingWindows) snapFloating(which);
+  if(which == 8) selectColorsTab();
   return visible;
 }
 
-// While a floating panel is dragged, its sides stick to the other panels' sides and the work area's edges
-// when they come within a few pixels. Its rect is kept in the settings, so it reopens in the same place.
-void App::snapFloating(int which) {
+// At start Object (drawn after Colors, in the same dock node) takes the focus as it first appears, and the
+// focused window's tab is the one shown. A few frames in, once that has settled, Colors takes the focus back.
+void App::selectColorsTab() {
+  if(_selectColorsFrames <= 0) return;
+  _selectColorsFrames--;
+  if(_selectColorsFrames > 0) return;
   ImGuiWindow* win = ImGui::GetCurrentWindow();
+  if(win->DockId) ImGui::FocusWindow(win);
+}
+
+// While a floating panel is dragged, its sides stick to the other panels' sides and the work area's edges
+// when they come within a few pixels
+void App::snapFloating(int which, const char* id) {
+  ImGuiWindow* win = ImGui::FindWindowByName((std::string("###") + id).c_str());
+  if(!win) return;
   ImVec2 pos = win->Pos, size = win->Size;
   if(GImGui->MovingWindow && GImGui->MovingWindow->RootWindow == win) {
     float t = 10 * _dpi;
@@ -145,8 +166,15 @@ void App::snapFloating(int which) {
       return out;
     };
     ImVec2 snapped = { snap(pos.x, size.x, xs), snap(pos.y, size.y, ys) };
-    if(snapped.x != pos.x || snapped.y != pos.y) { ImGui::SetWindowPos(snapped); pos = snapped; }
+    if(snapped.x != pos.x || snapped.y != pos.y) ImGui::SetNextWindowPos(snapped);
   }
+}
+
+// The floating panel's rect goes to the settings, so it reopens in the same place
+void App::keepFloatingRect(int which) {
+  ImGuiWindow* win = ImGui::GetCurrentWindow();
+  ImVec2 pos = win->Pos;
+  ImVec2 size = win->Size;
   _panelRect[which] = { pos.x, pos.y, size.x, size.y };
   _cfg.floatRects[panelKey(which)] = { pos.x, pos.y, size.x, size.y };
 }
@@ -189,6 +217,12 @@ void App::drawToolBar() {
       ImGui::SameLine();
     }
     tool().options(*this);
+    if(selectionToolActive()) {
+      ImGui::SameLine();
+      ImGui::SeparatorEx(ImGuiSeparatorFlags_Vertical, 1);
+      ImGui::SameLine();
+      commandButton("image.crop");
+    }
     // Options every tool shares, after a divider
     ImGui::SameLine();
     ImGui::SeparatorEx(ImGuiSeparatorFlags_Vertical, 1);
@@ -204,9 +238,37 @@ void App::drawToolBar() {
   ImGui::PopStyleColor();
   ImGui::PopStyleVar();
 }
+
+// The tools that make or move a selection
+bool App::selectionToolActive() {
+  switch(tool().id) {
+    case ETool::RectSelect:
+    case ETool::Lasso:
+    case ETool::EllipseSelect:
+    case ETool::PolyLasso:
+    case ETool::MagicWand:
+    case ETool::MovePixels:
+    case ETool::MoveSelection:
+      return true;
+    default:
+      return false;
+  }
+}
+
 #pragma endregion
 
 #pragma region [ Tool strip ]
+// The key number in the bottom-left corner of the tool button just drawn, small and quiet
+void App::toolNumber(const char* number, bool current) {
+  ImVec2 min = ImGui::GetItemRectMin();
+  ImVec2 max = ImGui::GetItemRectMax();
+  float size = ImGui::GetFontSize() * 0.62f;
+  float inset = 3 * _dpi;
+  ImVec2 at{ min.x + inset, max.y - size - inset * 0.5f };
+  ImVec4 color = current ? _theme.onAccent : _theme.textMuted;
+  ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), size, at, ImGui::GetColorU32(color), number);
+}
+
 // The tools as a fixed strip on the left: one column, a second one only when the window is too short
 void App::drawToolStrip() {
   ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -229,11 +291,17 @@ void App::drawToolStrip() {
       ImGui::SetCursorPos({ pad + col * (s + gap), pad + row * (s + gap) });
       Tool& t = *_tools[i];
       Command* c = _commands.find(std::string("tool.") + ImGui::GetKeyName(t.key));
+      bool numbered = _cfg.toolNumbers && k < TOOL_NUMBERS;
+      std::string number = std::to_string((k + 1) % 10);
+      std::string keys;
+      if(c && !c->chords.empty()) keys = Commands::chordName(c->chords[0]);
+      if(numbered) keys += (keys.empty() ? "" : ", ") + number;
       std::string tip = tr(t.name);
-      if(c && !c->chords.empty()) tip += "  (" + Commands::chordName(c->chords[0]) + ")";
+      if(!keys.empty()) tip += "  (" + keys + ")";
       ImGui::PushID(i);
       if(ui::iconButton("##t", t.icon, { s, s }, i == _tool, tip.c_str())) selectTool(i);
       ImGui::PopID();
+      if(numbered) toolNumber(number.c_str(), i == _tool);
     }
   }
   ImGui::End();

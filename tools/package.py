@@ -40,6 +40,9 @@ def windows():
   name = 'david-%s-win64' % VERSION
   app = os.path.join(DIST, name)
   stage(os.path.join(ROOT, 'build', 'win-release'), app, ['david.exe', 'david-cli.exe'])
+  # The symbols stay out of the packages; kept per version to read testers' crash reports
+  pdb = os.path.join(ROOT, 'build', 'win-release', 'david.pdb')
+  if os.path.exists(pdb): shutil.copy2(pdb, os.path.join(DIST, 'david-%s-symbols.pdb' % VERSION))
   # Portable: the marker keeps the settings in a config folder next to the program
   zipdir(app, os.path.join(DIST, name + '-portable.zip'),
          { 'portable': 'Settings, themes and mods of this copy live in the config folder next to david.exe.\n' })

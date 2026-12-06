@@ -1,4 +1,35 @@
 // Small self-checking test runner for david_core. Usage: david_tests [extra.png ...]
+#if defined(_WIN32) && defined(_DEBUG)
+#include <windows.h>
+#include <dbghelp.h>
+#include <crtdbg.h>
+#include <cstdio>
+#pragma comment(lib, "dbghelp.lib")
+
+// A failed debug check prints its message and the stack that led to it
+static int printAssertStack(int, char* message, int*) {
+  std::fprintf(stderr, "%s\n", message ? message : "");
+  HANDLE process = GetCurrentProcess();
+  SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME);
+  SymInitialize(process, nullptr, TRUE);
+  void* frames[32];
+  USHORT count = CaptureStackBackTrace(0, 32, frames, nullptr);
+  alignas(SYMBOL_INFO) char buf[sizeof(SYMBOL_INFO) + 256];
+  auto* symbol = reinterpret_cast<SYMBOL_INFO*>(buf);
+  for(USHORT i = 0; i < count; i++) {
+    symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+    symbol->MaxNameLen = 255;
+    DWORD64 offset = 0;
+    DWORD lineOffset = 0;
+    IMAGEHLP_LINE64 line{ sizeof(IMAGEHLP_LINE64) };
+    bool hasSymbol = SymFromAddr(process, DWORD64(frames[i]), &offset, symbol);
+    bool hasLine = SymGetLineFromAddr64(process, DWORD64(frames[i]), &lineOffset, &line);
+    std::fprintf(stderr, "  %s  %s:%lu\n", hasSymbol ? symbol->Name : "?", hasLine ? line.FileName : "",
+                 hasLine ? line.LineNumber : 0ul);
+  }
+  return FALSE;
+}
+#endif
 #include "core/Actions.h"
 #include "core/Animation.h"
 #include "core/io/Anim.h"
@@ -1013,11 +1044,28 @@ static void testVectorOps() {
 }
 
 int main(int argc, char** argv) {
+#if defined(_WIN32) && defined(_DEBUG)
+  // Debug CRT checks print to the console instead of opening a dialog
+  for(int kind : { _CRT_WARN, _CRT_ERROR, _CRT_ASSERT }) {
+    _CrtSetReportMode(kind, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(kind, _CRTDBG_FILE_STDERR);
+  }
+  _CrtSetReportHook2(_CRT_RPTHOOK_INSTALL, printAssertStack);
+#endif
   auto dir = std::filesystem::temp_directory_path() / "david-tests";
   std::filesystem::create_directories(dir);
   // --only vector-ops: just the checks of the work in progress
   if(argc > 2 && std::string(argv[1]) == "--only" && std::string(argv[2]) == "vector-ops") {
     testVectorOps();
+    std::printf(s_failed ? "%d FAILED\n" : "all passed\n", s_failed);
+    return s_failed ? 1 : 0;
+  }
+  // --only io: the file formats (layered saves, animation cels, vector layers in .david)
+  if(argc > 2 && std::string(argv[1]) == "--only" && std::string(argv[2]) == "io") {
+    testPngRoundTrip(dir);
+    testFormats(dir);
+    testAnimation(dir);
+    testVector();
     std::printf(s_failed ? "%d FAILED\n" : "all passed\n", s_failed);
     return s_failed ? 1 : 0;
   }

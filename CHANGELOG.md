@@ -3,6 +3,31 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.0] - 2026-12-05
+
+### Added
+- Document tabs above the canvas: several images open at once, each with its own pixels, view and history, sharing only the colors and tools. New files are named Untitled-N with the lowest free number; a changed tab shows `*`. Ctrl+W closes the tab, Ctrl+Tab / Ctrl+Shift+Tab move between tabs, and quitting asks about each changed one.
+- Single instance on Windows: opening an image while David runs adds it as a tab in the running window, which comes to the front. Opening a file that's already open shows its tab.
+- Autosave (Settings, every N minutes, 0 = off): changed images are copied in the background, and after an unexpected close David offers to restore every copy as a tab, or discard them.
+- Session logs and crash reports: each run writes a log, and a crash or a long hang writes a report with the stack, recent log lines and memory state (plus a minidump on Windows). Help > Open Log Folder.
+- Keys 1 to 0 pick the first ten tools of the strip, numbered on their buttons; a setting turns them off.
+- Setting "S cycles selections": turned off, S picks the selection tool without moving through the shapes, Magic Wand and Polygon Lasso.
+- Crop to Selection button on the tool bar while a selection tool is in use.
+- The Object window has its toggle among the top-right window icons.
+
+### Changed
+- Saving and opening .david and .ora files with many layers runs on all cores: a 372-layer 1080p file saves in about 4 s instead of 28 s and opens in under a second instead of 9 s.
+- Ctrl+C puts the image on the clipboard as a bitmap and PNG, so other programs can paste it.
+- Resize dialog: a link icon between Width and Height replaces the keep-ratio checkbox, and the `%` sits inside the percentage field.
+- Floating windows snap to the canvas edges as a whole, and have a colored border like the Settings window.
+- A new selection hides the old one while you drag it, and its preview stays inside the canvas.
+- Colors is the selected tab at start, even when the Object window shares its dock.
+
+### Fixed
+- Pixel-perfect Pencil: going back over a pixel and on to another no longer turns the first pixel transparent again.
+- Curve tool: Ctrl+Z after the first line removes the whole line instead of keeping its first point.
+- Closing the last tab no longer keeps raising the Untitled number.
+
 ## [1.2.2] - 2026-11-08
 
 ### Added
@@ -110,20 +135,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - CLI: `--frame`, `--all-frames`, `--fps`, `--tag`, `--scale`, `--loops`, `--sheet`, `--slice`; `info` lists frames and tags.
   - Lua: `doc:frameCount()`, `doc.activeFrame`, `doc.fps`, `doc:frameDuration()` / `setFrameDuration()`, `doc:addFrame()`, `doc:deleteFrame()`, `doc.tags`.
 - Dither Blur (Effects > Blurs): a Gaussian blur dithered back to the image's own colors (or the current palette) with a Bayer or blue-noise pattern; soft alpha edges dither too, or stay soft.
-- Phase 7 (mods, docs, CLI):
+- Mods, docs, CLI:
   - Mods in three tiers, each a folder with `mod.json`: GLSL shader effects (`// @param` lines become the dialog), Lua 5.4 in a sandbox (effects, commands with dialogs and one undo step, painting tools with a Lua ink), and native plugins through the C header `sdk/david_plugin.h` (effects and file formats). Settings > Mods turns them on and shows their errors and logs; shader and Lua mods reload when their files change.
   - Four example mods in `mods/examples/`: Scanlines, Palette Swap, Checker Brush, a QOI-like file type.
   - `david-cli`: convert, effect chains (`--effect id:k=v`), Lua scripts with `--arg`, stdin/stdout with `-`, batch into a folder, resize, `info --json`, `--list-effects`, `--list-formats`; exit codes 0/1/2/3.
   - Layered files: `.david` (zip with doc.json and a PNG per layer, palette included) and OpenRaster `.ora`; also WebP, JPG, BMP, TGA, QOI and GIF (open). Open and Save As pick the format by extension.
   - The modding guide (`docs/modding/`, Help > Modding guide): getting started, four tutorials, concepts, cookbook, a reference generated from the code, built-in effects, formats and versioning, with search.
-- Phase 6 (effects):
+- Effects:
   - Layer blend modes (Paint.NET's 14) in Layer Properties, the same on the canvas, in the flattened image and in Merge Down.
   - Adjustments with Paint.NET's shortcuts: Auto-Level, Black and White, Brightness / Contrast, Curves (point editor per channel), Hue / Saturation, Invert Colors, Invert Alpha, Levels, Posterize, Sepia.
   - Effects: Gaussian Blur, Sharpen, Add Noise, Pixelate, Drop Shadow, and Layers > Rotate / Zoom.
   - Dither (Effects > Color): current palette, a palette file, N colors from the image or 1-bit; Bayer, blue noise, custom patterns and four error-diffusion methods; amount and dither band sliders, OKLab or sRGB matching, alpha options, pattern scale and offset.
   - Dither patterns from `patterns/` (app and config folders): Aseprite `.aseprite-extension` packs, grayscale PNG, JSON or CSV matrices.
   - Effect dialogs only show the options that apply.
-- Phase 5 (pixel art):
+- Pixel art:
   - Tiled mode (wrap X, Y or both): wrapped, dimmed copies around the image, and strokes that cross an edge continue on the other side. A Tile Preview window shows the image 3×3 (wheel zooms, double-click fits).
   - Symmetry (left/right, top/bottom, both), with axis nubs on the canvas to move each axis.
   - The pixel-perfect option also drives the Pencil: the middle pixel of an L corner is put back.
@@ -132,7 +157,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - Shading ink on the Paintbrush and Pencil: a pixel whose color is a swatch steps to the next one (right click: the previous one).
   - Effects framework: an effect lists typed params, and its dialog is built from them with a live preview; Ctrl+F repeats the last effect. The CLI form `id:k=v` is parsed from the same list.
   - Outline effect (Effects > Object): outside or inside, 4- or 8-connected, thickness 1–16, any color.
-  - Autotile (Image > Autotile): a border tile and a floor tile side by side become the 48-tile 12×4 blob sheet on a new layer (C++ port of F-220); the canvas grows first when it is too small.
+  - Autotile (Image > Autotile): a border tile and a floor tile side by side become the 48-tile 12×4 blob sheet on a new layer (C++ port of an older autotile script); the canvas grows first when it is too small.
   - Spray tool (N) with a density setting, and Contour tool (U), a freehand outline filled on release.
   - Menus: Image, Layers, Adjustments, Effects, View > Pixel Art.
 - Tool icons from Tabler (outline), with Phosphor for Gradient and Color Picker: copied into `assets/fonts/david-icons.ttf` by `tools/gen-tool-icons.py` (`ui/ToolIcons.h`), also used for the tool cursors.
@@ -156,7 +181,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - Curve tool (separate from Line): the first drag places two nodes like a line; clicking the first node closes the path and finishes it.
   - Settings > Appearance: a reset button per shape value, back to the theme's own value.
   - Debug builds write a symbolized stack to `%TEMP%\david-assert.txt` on a failed assert or a crash.
-- Phase 4, smart tools:
+- Smart tools:
   - Magic Wand (`S` cycle) and a new fill engine for the wand and Paint Bucket: OKLab tolerance (0% = exact color, "Classic RGB" kept), soft antialiased edges, stop at edges (Sobel on lightness), fill to outline (secondary color), and a parallel global mode.
   - Gradient tool (`G`): linear, reflected, diamond, radial, conical and two spirals; sRGB, linear RGB, OKLab and OKLCH (shorter or longer hue) interpolation; Bayer or blue-noise dithering; transparency mode; pixel-art mode that uses only the stop colors; a stop bar to add, move, remove and recolor stops. Nubs stay editable until Enter.
   - Line / Curve tool (`O`): Shift snaps to 15°, Alt draws from the center; Bezier nodes with symmetric or broken handles; dashes and arrow heads (`/`, `,`, `.`); a 1-px pixel-perfect mode.
@@ -228,20 +253,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - Every UI string goes through a translation table; `lang/en.json` is the built-in English file (made by `tools/gen-lang.py`), and Settings > Appearance picks the language.
   - Floating windows option (Settings > Appearance): Paint.NET-style floating, resizable tool windows instead of docked ones, switchable live.
   - Colors window: square picker as an alternative to the hue wheel, and an advanced mode with hex plus R, G, B, H, S, V and alpha bands.
-  - Mods menu with a disabled "Modding guide" item, ready for phase 7.
+  - Mods menu with a disabled "Modding guide" item, ready for the guide.
 
 ### Changed
 - Panel titles show the name next to the icon when the panel is wide enough; the Tools window lists tool names when they fit.
 - Buttons are flat (no fill or border until hovered) and icons are centered on their drawn shape.
 - Theme preview: the selected tab's accent line follows its rounded corners, and the OK button text is centered.
-- Phase 3, settings and themes:
+- Settings and themes:
   - Settings window (Alt+X or the Settings menu) with Appearance, Tools, Canvas, Shortcuts and Paths pages; changes apply live and are saved to `settings.json` in the config folder.
   - Light theme (Windows 10/11 light colors, 4 px radius, 1 px borders) next to Dev.
   - Theme files hot-reload within a second of being edited; user themes live in `<config>/themes/` and override built-in ones of the same name.
   - Theme list with swatches and a hover preview; new (duplicate), import, export, reset to built-in, delete; a token editor with WCAG contrast warnings; Windows system accent toggle.
   - Shortcut remapping with search, key capture, removal, per-command and global reset; only differences from the Paint.NET defaults are saved.
   - Canvas options: checkerboard size, pixel grid threshold, wheel-zoom swap, history memory cap, default new image size.
-- Phase 2, the Paint.NET core:
+- The Paint.NET core:
   - Tools (Paint.NET keys, S and M cycle): Rectangle, Ellipse, Lasso and Polygon Lasso select; Move Selected Pixels and Move Selection (right drag rotates, Shift snaps 15°, Ctrl copies); Zoom; Pan; Paint Bucket (tolerance, contiguous/global, layer/image sampling); Paintbrush and Eraser (antialiasing, pen pressure to size/opacity); Pencil; Color Picker (sample size, layer/image, switch back).
   - Strokes keep a coverage map, so a semi-transparent stroke never builds up over itself.
   - Selection as an 8-bit mask with replace/union/exclude/intersect/xor (Ctrl, Alt, right button), marching ants, Select All, Deselect, Invert, Erase (Del) and Fill (Backspace) selection; every edit is clipped by it.
@@ -249,7 +274,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - Tools (F5), History (F6, click a step to jump), Layers (F7) and Colors (F8, hue wheel, hex, palette) windows, docked by default, with Ctrl+Shift+F5–F8 to reset; a tool bar with the current tool's options.
   - Pen input through SDL3 pen events, and a Pen Probe window (View menu).
   - Every edit, layer change and selection change is one History step.
-- Phase 1 skeleton (C++20, CMake presets `win-*`/`linux-*`, vcpkg manifest pinned to a baseline; static CRT build with no DLLs):
+- Skeleton (C++20, CMake presets `win-*`/`linux-*`, vcpkg manifest pinned to a baseline; static CRT build with no DLLs):
   - Window with an OpenGL 3.3 canvas, ImGui docking, a File/Edit/View/Help menu and a status bar (cursor position, size, zoom).
   - Sparse 256×256 RGBA8 tiles with a GPU texture per tile, uploaded only when changed; checkerboard, nearest filtering zoomed in, mipmaps zoomed out, pixel grid above 800%.
   - Zoom anchored on the cursor (Ctrl+wheel, Ctrl +/−), Ctrl+B zoom to window, Ctrl+0 / Ctrl+Shift+A actual size; pan with Space+drag, middle-drag and the wheel.

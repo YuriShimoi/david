@@ -128,7 +128,8 @@ static void writeFn(png_structp ps, png_bytep data, png_size_t n) {
 static void flushFn(png_structp) {}
 
 // rowFn fills one row of straight RGBA; RGB is written when every pixel is opaque
-static bool writePng(std::ostream& out, int w, int h, const RowSource& rowFn, std::string& error, int alpha = -1) {
+static bool writePng(std::ostream& out, int w, int h, const RowSource& rowFn, std::string& error, int alpha = -1,
+                     int level = -1) {
   std::vector<uint32_t> row(w);
   bool opaque = alpha != 1;
   for(int y = 0; y < h && opaque && alpha < 0; y++) {
@@ -143,6 +144,11 @@ static bool writePng(std::ostream& out, int w, int h, const RowSource& rowFn, st
     return false;
   }
   png_set_write_fn(ps, &out, writeFn, flushFn);
+  // A fast level (autosave): low zlib effort and the cheap Sub filter instead of trying every filter
+  if(level >= 0) {
+    png_set_compression_level(ps, level);
+    png_set_filter(ps, 0, PNG_FILTER_SUB);
+  }
   png_set_IHDR(ps, info, w, h, 8, opaque ? PNG_COLOR_TYPE_RGB : PNG_COLOR_TYPE_RGBA,
                PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
   png_write_info(ps, info);
@@ -164,15 +170,15 @@ static bool writePng(std::ostream& out, int w, int h, const RowSource& rowFn, st
   return true;
 }
 
-std::vector<uint8_t> encode(int w, int h, const RowSource& rowFn, int alpha) {
+std::vector<uint8_t> encode(int w, int h, const RowSource& rowFn, int alpha, int level) {
   std::ostringstream out(std::ios::binary);
   std::string error;
-  if(!writePng(out, w, h, rowFn, error, alpha)) return {};
+  if(!writePng(out, w, h, rowFn, error, alpha, level)) return {};
   std::string s = out.str();
   return { s.begin(), s.end() };
 }
 
-std::vector<uint8_t> encodeLayer(const Layer& layer, int frame) {
+std::vector<uint8_t> encodeLayer(const Layer& layer, int frame, int level) {
   if(frame < 0) frame = layer.frame();
   return encode(layer.width(), layer.height(), [&](int y, uint32_t* row) {
     int ty = y / Tile::SIZE, ry = y % Tile::SIZE;
@@ -181,7 +187,7 @@ std::vector<uint8_t> encodeLayer(const Layer& layer, int frame) {
       if(const Tile* t = layer.tileAt(frame, tx, ty)) std::memcpy(row + x0, t->data() + ry * Tile::SIZE, size_t(n) * 4);
       else std::fill_n(row + x0, n, 0u);
     }
-  });
+  }, -1, level);
 }
 
 std::vector<uint8_t> encodeFlat(const Document& doc) {

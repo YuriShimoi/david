@@ -3,6 +3,7 @@
 #include "core/Text.h"
 #include "ui/I18n.h"
 #include "ui/Icons.h"
+#include "ui/ToolIcons.h"
 #include "ui/Widgets.h"
 #include <algorithm>
 #include <cmath>
@@ -37,6 +38,46 @@ void App::openSizeDialog(bool canvas) {
   _size.h = _doc->height();
   _size.dpi = _doc->dpi;
   _popup = "###size";
+}
+
+// The chain between the Width and Height fields: linked keeps the aspect ratio, broken lets the sides
+// change apart. Drawn in the gap left of the fields, so the rows keep their layout.
+bool App::ratioLink(ImVec2 widthField, ImVec2 heightField, bool& keep) {
+  const char* icon = keep ? ICON_TB_LINK : ICON_TB_UNLINK;
+  float rowH = ImGui::GetFrameHeight();
+  float iconW = ImGui::CalcTextSize(icon).x;
+  float gap = 6 * _dpi;
+  float centerX = widthField.x - gap - iconW / 2;
+  float topY = widthField.y + rowH / 2;
+  float bottomY = heightField.y + rowH / 2;
+  float middleY = (topY + bottomY) / 2;
+  ImVec2 iconMin{ centerX - iconW / 2, middleY - ImGui::GetFontSize() / 2 };
+  ImVec2 iconMax{ centerX + iconW / 2, middleY + ImGui::GetFontSize() / 2 };
+
+  // The click spot covers the whole bracket; the cursor goes back so the next row is unchanged
+  ImVec2 back = ImGui::GetCursorScreenPos();
+  ImGui::SetCursorScreenPos({ iconMin.x - gap / 2, topY });
+  bool clicked = ImGui::InvisibleButton("##ratio", { iconW + gap, bottomY - topY });
+  bool hovered = ImGui::IsItemHovered();
+  ImGui::SetItemTooltip("%s", tr("Maintain aspect ratio"));
+  ImGui::SetCursorScreenPos(back);
+  if(clicked) keep = !keep;
+
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  ImU32 iconColor = ImGui::GetColorU32(hovered ? ImGuiCol_Text : ImGuiCol_TextDisabled);
+  if(keep) iconColor = ImGui::GetColorU32(ImGuiCol_Text);
+  ImU32 lineColor = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+  float lineGap = 3 * _dpi;
+  float thickness = std::max(1.f, _dpi);
+  // Short ticks toward each field, then the bracket down to the icon
+  if(keep) {
+    dl->AddLine({ centerX, topY }, { centerX + gap, topY }, lineColor, thickness);
+    dl->AddLine({ centerX, topY }, { centerX, iconMin.y - lineGap }, lineColor, thickness);
+    dl->AddLine({ centerX, bottomY }, { centerX + gap, bottomY }, lineColor, thickness);
+    dl->AddLine({ centerX, iconMax.y + lineGap }, { centerX, bottomY }, lineColor, thickness);
+  }
+  ui::centeredIcon(dl, icon, iconMin, iconMax, iconColor);
+  return clicked;
 }
 
 void App::drawSizeDialog() {
@@ -74,7 +115,7 @@ void App::drawSizeDialog() {
   ImGui::SameLine(labelW + indent);
   ImGui::BeginDisabled(!s.percent);
   ImGui::SetNextItemWidth(fieldW);
-  if(ImGui::InputFloat("%##pct", &s.pct, 1, 10, "%.2f")) {
+  if(ImGui::InputFloat("##pct", &s.pct, 1, 10, "%.2f %%")) {
     s.pct = std::clamp(s.pct, 0.1f, 10000.f);
     s.w = std::max(1, int(std::lround(ow * s.pct / 100)));
     s.h = std::max(1, int(std::lround(oh * s.pct / 100)));
@@ -85,16 +126,16 @@ void App::drawSizeDialog() {
   ImGui::PopStyleColor();
 
   ImGui::BeginDisabled(s.percent);
-  ImGui::SetCursorPosX(ImGui::GetCursorPosX() + indent);
-  if(ImGui::Checkbox(tr("Maintain aspect ratio"), &s.keep) && s.keep) fromW();
-
   ImGui::SeparatorText(tr("Pixel size"));
   row(tr("Width:"));
+  ImVec2 widthField = ImGui::GetCursorScreenPos();
   if(ImGui::InputInt("##w", &s.w, 0)) { s.w = std::clamp(s.w, 1, 65535); fromW(); }
   ImGui::SameLine(); ImGui::TextUnformatted(tr("pixels"));
   row(tr("Height:"));
+  ImVec2 heightField = ImGui::GetCursorScreenPos();
   if(ImGui::InputInt("##h", &s.h, 0)) { s.h = std::clamp(s.h, 1, 65535); fromH(); }
   ImGui::SameLine(); ImGui::TextUnformatted(tr("pixels"));
+  if(ratioLink(widthField, heightField, s.keep) && s.keep) fromW();
   row(tr("Resolution:"));
   // A new resolution keeps the pixels and changes the print size
   if(ImGui::InputDouble("##res", &resShown, 0, 0, "%.2f")) s.dpi = std::clamp(s.resUnit == 1 ? resShown * 2.54 : resShown, 1.0, 100000.0);

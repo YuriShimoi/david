@@ -31,7 +31,7 @@ struct ToolInput {
   bool doubleClick = false;
 };
 
-// Options shared by the tools, shown on the tool bar (saved with the settings in phase 3)
+// Options shared by the tools, shown on the tool bar (saved with the settings)
 struct ToolSettings {
   int brushSize = 4;
   bool antialias = true;
@@ -128,6 +128,8 @@ public:
   virtual void tick(ToolHost&) {}
   // A gesture or a pending edit (Move, polygon lasso) is in progress
   virtual bool busy() const { return false; }
+  // A new selection is being drawn over the old one, which it will replace: the old outline is hidden
+  virtual bool hidesSelection() const { return false; }
   // Finishes a pending edit into History; called before tool switches and other edits
   virtual void commit(ToolHost&) {}
   virtual void cancel(ToolHost& h) { commit(h); }

@@ -6,6 +6,3 @@ out/
 *.log
 dist/
 
-# Planning files stay local
-PLAN.md
-FEATURE-LOG.md

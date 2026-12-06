@@ -37,8 +37,11 @@ static json toJson(const Settings& s) {
   for(uint32_t c : t.palette.colors) { std::snprintf(hex, sizeof hex, "%02x%02x%02x", int(c & 0xFF), int((c >> 8) & 0xFF), int((c >> 16) & 0xFF)); pal.push_back(hex); }
   j["palette"] = pal;
   j["canvas"] = { { "checkerSize", s.checkerSize }, { "gridZoom", s.gridZoom }, { "wheelZooms", s.wheelZooms }, { "historyMb", s.historyMb } };
+  j["autosave"] = { { "minutes", s.autosaveMinutes } };
   j["language"] = s.language;
   j["floatingWindows"] = s.floatingWindows;
+  j["toolNumbers"] = s.toolNumbers;
+  j["selectKeyCycles"] = s.selectKeyCycles;
   j["floatRects"] = s.floatRects;
   j["colors"] = { { "square", s.colorSquare }, { "advanced", s.colorAdvanced } };
   j["newImage"] = { { "width", s.newW }, { "height", s.newH } };
@@ -83,6 +86,8 @@ bool Settings::load(const std::string& path, std::string& error) {
   read(j, "systemAccent", systemAccent);
   read(j, "language", language);
   read(j, "floatingWindows", floatingWindows);
+  read(j, "toolNumbers", toolNumbers);
+  read(j, "selectKeyCycles", selectKeyCycles);
   read(j, "floatRects", floatRects);
   if(auto c = j.find("colors"); c != j.end() && c->is_object()) { read(*c, "square", colorSquare); read(*c, "advanced", colorAdvanced); }
   if(auto t = j.find("tools"); t != j.end() && t->is_object()) {
@@ -121,6 +126,10 @@ bool Settings::load(const std::string& path, std::string& error) {
     read(*c, "checkerSize", checkerSize); read(*c, "gridZoom", gridZoom); read(*c, "wheelZooms", wheelZooms); read(*c, "historyMb", historyMb);
     checkerSize = std::clamp(checkerSize, 2, 64);
     historyMb = std::clamp(historyMb, 32, 65536);
+  }
+  if(auto a = j.find("autosave"); a != j.end() && a->is_object()) {
+    read(*a, "minutes", autosaveMinutes);
+    autosaveMinutes = std::clamp(autosaveMinutes, 0, 60);
   }
   if(auto n = j.find("newImage"); n != j.end() && n->is_object()) { read(*n, "width", newW); read(*n, "height", newH); }
   if(auto w = j.find("windows"); w != j.end() && w->is_object()) {

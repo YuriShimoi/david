@@ -1,4 +1,5 @@
 #include "app/App.h"
+#include "platform/Log.h"
 #include <SDL3/SDL_main.h>
 
 #if defined(_WIN32) && defined(_DEBUG)
@@ -8,7 +9,8 @@
 #include <cstdio>
 #pragma comment(lib, "dbghelp.lib")
 
-// Debug builds: a failed CRT assert or a crash writes its message and a symbolized stack to %TEMP%\david-assert.txt
+// Debug builds: a failed CRT assert writes its message and a symbolized stack to %TEMP%\david-assert.txt
+// and to the session log. Crashes in every build go to the crash reports (platform/Crash).
 static FILE* openReport() {
   char path[MAX_PATH];
   GetTempPathA(MAX_PATH, path);
@@ -38,6 +40,7 @@ static void writeStack(FILE* f) {
 }
 
 static int assertHook(int, char* message, int*) {
+  david::log::error(std::string("CRT assert: ") + (message ? message : ""));
   if(FILE* f = openReport()) {
     std::fprintf(f, "%s\n", message ? message : "");
     writeStack(f);
@@ -45,24 +48,19 @@ static int assertHook(int, char* message, int*) {
   }
   return FALSE;
 }
-
-static LONG WINAPI crashHook(EXCEPTION_POINTERS* e) {
-  if(FILE* f = openReport()) {
-    std::fprintf(f, "crash 0x%08lX at %p\n", e->ExceptionRecord->ExceptionCode, e->ExceptionRecord->ExceptionAddress);
-    writeStack(f);
-    std::fclose(f);
-  }
-  return EXCEPTION_CONTINUE_SEARCH;
-}
 #endif
 
 int main(int argc, char** argv) {
 #if defined(_WIN32) && defined(_DEBUG)
   _CrtSetReportHook2(_CRT_RPTHOOK_INSTALL, assertHook);
-  SetUnhandledExceptionFilter(crashHook);
 #endif
   david::App app;
-  if(!app.init(argc, argv)) return 1;
+  // A failed start keeps its log marked unfinished, so the next start points to it
+  if(!app.init(argc, argv)) {
+    if(app.handedOff()) return 0;
+    david::log::error("start failed");
+    return 1;
+  }
   app.run();
   app.shutdown();
   return 0;

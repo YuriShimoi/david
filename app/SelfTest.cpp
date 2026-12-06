@@ -17,8 +17,41 @@
 #include <fstream>
 #include <imgui_internal.h>
 #include "ui/I18n.h"
+#include "platform/Log.h"
+#include <stdexcept>
 
 namespace david {
+
+void App::runCrashTest() {
+  std::string kind = _crashTest;
+  _crashTest.clear();
+  // after-autosave: changes the image, waits for the autosave, then crashes
+  if(kind == "after-autosave") {
+    if(_doc->history.count() == 0) _commands.run("layer.add");
+    if(!_recoveryWritten && !_tabs[_activeTab].recoveryWritten) {
+      // Keep frames coming until then
+      const uint64_t KEEP_DRAWING_MS = 1000;
+      _crashTest = kind;
+      _redrawUntil = SDL_GetTicks() + KEEP_DRAWING_MS;
+      return;
+    }
+    kind = "segv";
+  }
+  log::info("crash test: " + kind);
+  if(kind == "segv") {
+    volatile int* nowhere = nullptr;
+    *nowhere = 1;
+  } else if(kind == "throw") {
+    throw std::runtime_error("crash test");
+  } else if(kind == "oom") {
+    throw std::bad_alloc();
+  } else if(kind == "abort") {
+    std::abort();
+  } else if(kind == "hang") {
+    const int HANG_MS = 7000;
+    SDL_Delay(HANG_MS);
+  }
+}
 
 // Dev check: drives the canvas with synthetic SDL events, then logs what the document saw
 void App::selftestStep(int frame) {
@@ -102,7 +135,7 @@ void App::selftestStep(int frame) {
     }
   }
 
-  // Round 3 (phase 4): shapes, wand, line, text, gradient on a fresh image
+  // Round 3: shapes, wand, line, text, gradient on a fresh image
   if(_round3 && frame > _round3) {
     int f = frame - _round3;
     // Window coordinates of an image pixel's center
@@ -309,7 +342,7 @@ void App::selftestStep(int frame) {
     }
   }
 
-  // Round 4 (phase 5): symmetry, tiled wrap, pixel-perfect, shading, outline, autotile, spray, free polygon
+  // Round 4: symmetry, tiled wrap, pixel-perfect, shading, outline, autotile, spray, free polygon
   if(_round4 && frame > _round4) {
     int f = frame - _round4;
     auto at = [&](double x, double y) { return toScreen(x + 0.5, y + 0.5); };
@@ -471,7 +504,7 @@ void App::selftestStep(int frame) {
     }
   }
 
-  // Round 5 (phase 6): blend modes on the canvas, adjustments by shortcut, effect dialogs
+  // Round 5: blend modes on the canvas, adjustments by shortcut, effect dialogs
   if(_round5 && frame > _round5) {
     int f = frame - _round5;
     auto imgPx = [&](int x, int y) { return _doc->active().get(x, y); };
@@ -578,7 +611,7 @@ void App::selftestStep(int frame) {
     }
   }
 
-  // Round 6 (phase 7): the example mods, a broken mod, hot reload, layered files
+  // Round 6: the example mods, a broken mod, hot reload, layered files
   if(_round6 && frame > _round6) {
     int f = frame - _round6;
     auto at = [&](double x, double y) { return toScreen(x + 0.5, y + 0.5); };
@@ -679,7 +712,10 @@ void App::selftestStep(int frame) {
         check("save with a plugin format", saveTo(_selftestDir + "/flat.qlike"));
         openFile(_selftestDir + "/layers.david");
         check("a .david file opens with its layers", _doc->layers.size() == 2 && _doc->layers[1]->blend == EBlend::Darken && _doc->layers[1]->get(5, 5) == GREEN);
-        openFile(_selftestDir + "/flat.qlike");
+        // A copy, since the saved path is already open in a tab (opening it again only shows that tab)
+        std::filesystem::copy_file(pathFromUtf8(_selftestDir + "/flat.qlike"), pathFromUtf8(_selftestDir + "/flat-copy.qlike"),
+                                   std::filesystem::copy_options::overwrite_existing);
+        openFile(_selftestDir + "/flat-copy.qlike");
         check("a plugin format opens", _doc->layers.size() == 1 && _doc->width() == 40 && imgPx(5, 5) == GREEN);
         // Mod windows: the example's tool window and dialog, and a user mod whose window edits once and one that fails
         writeFile(userMods + "wintest/mod.json", R"({ "name": "Win Test", "kind": "lua", "entry": "main.lua", "api": 1 })");
@@ -806,11 +842,12 @@ void App::selftestStep(int frame) {
         setDocument(std::move(doc));
         _commands.run("anim.duplicate");
         _commands.run("anim.duplicate");
-        setFrameRate(*_doc, 60, "");
+        // 10 fps: one frame step, even when a slow frame adds time, without looping back to frame 0
+        setFrameRate(*_doc, 10, "");
         _doc->setActiveFrame(0);
         check("Duplicate Frame copies the frame", _doc->frameCount() == 3 && _doc->layers[0]->getAt(2, 5, 5) == WHITE);
         _commands.run("anim.play");
-        _playLast = SDL_GetTicks() - 20;
+        _playLast = SDL_GetTicks() - 120;
         break;
       }
       case 16:
@@ -1318,13 +1355,256 @@ void App::selftestStep(int frame) {
   }
   #pragma endregion
 
+  #pragma region [ Round 12: many layers ]
+  // Stress check: a big image with hundreds of painted layers, drawn with the Layers window open,
+  // then blend modes, layer ops with undo, a save and reload, and a climb to a thousand layers
+  if(_round12 && frame > _round12) {
+    int f = frame - _round12;
+    const int PAINTED = 400;
+    const int TOTAL = 1000;
+    auto memoryMb = [&] {
+      size_t bytes = 0;
+      for(auto& layer : _doc->layers) bytes += layer->allocatedBytes();
+      return std::to_string(bytes / (1024 * 1024)) + " MB";
+    };
+    // A new layer on top with one column of half-transparent tiles, so every layer has pixels
+    auto addPainted = [&](int index) {
+      _commands.run("layer.add");
+      Layer& layer = _doc->active();
+      int column = index % layer.tilesX();
+      uint8_t shade = uint8_t(index * 37 % 256);
+      uint32_t color = Color{ shade, uint8_t(255 - shade), 128, 128 }.pack();
+      for(int ty = 0; ty < layer.tilesY(); ty++) layer.putTile(column, ty, std::make_unique<Tile>(color));
+    };
+    static auto stepStart = std::chrono::steady_clock::now();
+    auto now = std::chrono::steady_clock::now();
+    auto stepMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - stepStart).count();
+    stepStart = now;
+    log("info frame " + std::to_string(f) + " after " + std::to_string(stepMs) + " ms");
+    switch(f) {
+      case 1: {
+        _cfg.showLayers = true;
+        setDocument(Document::blank(1920, 1080, WHITE));
+        _nav.fit();
+        for(int i = 0; i < PAINTED; i++) addPainted(i);
+        _doc->onChanged();
+        log("info " + std::to_string(_doc->layers.size()) + " layers, " + memoryMb());
+        break;
+      }
+      case 4: {
+        check("hundreds of painted layers draw", int(_doc->layers.size()) == PAINTED + 1);
+        // Every tenth layer in Multiply, so the canvas takes the blend-mode path
+        for(int i = 10; i < int(_doc->layers.size()); i += 10) _doc->layers[i]->blend = EBlend::Multiply;
+        _doc->onChanged();
+        break;
+      }
+      case 7: {
+        size_t before = _doc->layers.size();
+        _doc->activeLayer = int(before) / 2;
+        _commands.run("layer.duplicate");
+        for(int i = 0; i < 30; i++) _commands.run("layer.merge");
+        size_t merged = _doc->layers.size();
+        for(int i = 0; i < 31; i++) _commands.run("edit.undo");
+        size_t undone = _doc->layers.size();
+        for(int i = 0; i < 31; i++) _commands.run("edit.redo");
+        size_t redone = _doc->layers.size();
+        // The history memory cap may drop the oldest steps, so undo can stop short of the start
+        bool undid = undone > merged && undone <= before + 1;
+        check("duplicate, merge, undo and redo with many layers", merged == before - 29 && undid && redone == merged);
+        break;
+      }
+      case 10: {
+        size_t count = _doc->layers.size();
+        std::string davidPath = _selftestDir + "/many-layers.david";
+        std::string oraPath = _selftestDir + "/many-layers.ora";
+        bool saved = saveTo(davidPath) && saveTo(oraPath);
+        openFile(davidPath);
+        size_t fromDavid = _doc->layers.size();
+        openFile(oraPath);
+        size_t fromOra = _doc->layers.size();
+        check("many layers survive .david and .ora", saved && fromDavid == count && fromOra == count);
+        break;
+      }
+      case 13: {
+        for(int i = int(_doc->layers.size()); i < TOTAL; i++) addPainted(i);
+        _doc->onChanged();
+        log("info " + std::to_string(_doc->layers.size()) + " layers, " + memoryMb());
+        break;
+      }
+      case 18: {
+        check("a thousand layers draw", int(_doc->layers.size()) == TOTAL);
+        _round12 = 0;
+        break;
+      }
+    }
+  }
+  #pragma endregion
+
+  #pragma region [ Round 13: refinements ]
+  // Pixel-perfect over a pixel passed twice, Ctrl+Z on a curve's first line, a new selection hiding the old
+  // one, copy (the clipboard formats are checked outside), and the Resize Image dialog
+  if(_round13 && frame > _round13) {
+    int f = frame - _round13;
+    auto at = [&](double x, double y) { return toScreen(x + 0.5, y + 0.5); };
+    auto imgPx = [&](int x, int y) { return _doc->active().get(x, y); };
+    auto& t = _cfg.tools;
+    switch(f) {
+      case 1: {
+        setDocument(Document::blank(100, 80, WHITE));
+        _nav.actualSize();
+        _nav.centerOn(50, 40);
+        _primary = BLACK;
+        t.pixelPerfect = true;
+        t.antialias = false;
+        t.symmetry = 0;
+        use(ETool::Pencil);
+        // Onto a pixel, over to its neighbor, back, then down: an L whose corner is the first pixel
+        ImVec2 a = at(50, 70);
+        ImVec2 b = at(51, 70);
+        ImVec2 c = at(50, 71);
+        push(SDL_EVENT_MOUSE_MOTION, a.x, a.y, 0);
+        push(SDL_EVENT_MOUSE_BUTTON_DOWN, a.x, a.y, SDL_BUTTON_LEFT);
+        push(SDL_EVENT_MOUSE_MOTION, b.x, b.y, 0);
+        push(SDL_EVENT_MOUSE_MOTION, a.x, a.y, 0);
+        push(SDL_EVENT_MOUSE_MOTION, c.x, c.y, 0);
+        push(SDL_EVENT_MOUSE_BUTTON_UP, c.x, c.y, SDL_BUTTON_LEFT);
+        break;
+      }
+      case 3: {
+        check("pixel-perfect keeps a pixel the stroke passed twice", imgPx(50, 70) == BLACK && imgPx(50, 71) == BLACK);
+        t.pixelPerfect = false;
+        use(ETool::Curve);
+        ImVec2 a = at(20, 20);
+        ImVec2 e = at(60, 20);
+        drag(a.x, a.y, e.x, e.y, SDL_BUTTON_LEFT);
+        break;
+      }
+      case 5: {
+        check("the curve's first line is drawn", tool().busy() && imgPx(40, 20) == BLACK);
+        _commands.run("edit.undo");
+        check("Ctrl+Z on the curve's first line drops it whole", !tool().busy() && imgPx(40, 20) == WHITE && imgPx(20, 20) == WHITE);
+        _commands.run("edit.selectAll");
+        _cfg.tools.selectThenMove = false;
+        use(ETool::RectSelect);
+        check("selection tools show Crop to Selection", selectionToolActive());
+        // On pixel edges, where the rectangle snaps
+        ImVec2 a = toScreen(10, 10);
+        ImVec2 e = toScreen(30, 30);
+        push(SDL_EVENT_MOUSE_MOTION, a.x, a.y, 0);
+        push(SDL_EVENT_MOUSE_BUTTON_DOWN, a.x, a.y, SDL_BUTTON_LEFT);
+        push(SDL_EVENT_MOUSE_MOTION, e.x, e.y, 0);
+        break;
+      }
+      case 10: {
+        check("a new selection hides the old one while it is drawn", tool().hidesSelection());
+        ImVec2 e = toScreen(30, 30);
+        push(SDL_EVENT_MOUSE_BUTTON_UP, e.x, e.y, SDL_BUTTON_LEFT);
+        break;
+      }
+      case 14: {
+        IRect b = _doc->selection->bounds();
+        check("the new selection replaces the old one", b.x0 == 10 && b.y0 == 10 && b.x1 == 29 && !tool().hidesSelection());
+        _commands.run("edit.copy");
+        _cfg.betaVector = true;
+        _cfg.showObject = true;
+        setFloating(true);
+        break;
+      }
+      case 20: {
+        writeShot(_selftestDir + "/r13-floating.png");
+        setFloating(false);
+        openSizeDialog(false);
+        break;
+      }
+      case 26: {
+        writeShot(_selftestDir + "/r13-resize.png");
+        _round13 = 0;
+        break;
+      }
+    }
+  }
+  #pragma endregion
+
+  #pragma region [ Round 14: document tabs ]
+  // New images open in tabs, each keeps its own pixels and view, Ctrl+Tab steps, an open file isn't opened
+  // twice, an unchanged tab closes at once and a changed one asks first
+  if(_round14 && frame > _round14) {
+    int f = frame - _round14;
+    switch(f) {
+      case 1: {
+        setDocument(Document::blank(120, 90, WHITE));
+        _doc->active().set(5, 5, BLACK);
+        _doc->history.markDirty();
+        _doc->onChanged();
+        check("David starts with one tab", _tabs.size() == 1);
+        // Keys 1 to 0 pick the strip's tools from the top; off in the settings, they do nothing
+        _cfg.toolNumbers = true;
+        _commands.run("tool.number3");
+        check("key 3 picks the strip's third tool", _tool == stripOrder(true)[2]);
+        _cfg.toolNumbers = false;
+        _commands.run("tool.number1");
+        check("with tool numbers off, key 1 does nothing", _tool == stripOrder(true)[2]);
+        _cfg.toolNumbers = true;
+        // With S cycling off, S on a selection tool keeps the tool and its shape
+        _cfg.selectKeyCycles = false;
+        toolKey(ImGuiKey_S);
+        int shape = _cfg.tools.selectShape;
+        toolKey(ImGuiKey_S);
+        check("with S cycling off, S picks the selection tool", tool().id == ETool::RectSelect);
+        check("with S cycling off, S again keeps the shape", _cfg.tools.selectShape == shape);
+        _cfg.selectKeyCycles = true;
+        toolKey(ImGuiKey_S);
+        check("with S cycling on, S again moves on", _cfg.tools.selectShape != shape || tool().id != ETool::RectSelect);
+        _cfg.tools.selectShape = 0;
+        useTool(ETool::RectSelect);
+        openDocument(Document::blank(60, 40, WHITE));
+        check("a new image opens in a second tab", _tabs.size() == 2 && _activeTab == 1 && _doc->width() == 60);
+        check("new images are numbered", tabName(0) == std::string(tr("Untitled")) + "-1" && tabName(1) == std::string(tr("Untitled")) + "-2");
+        saveTo(_selftestDir + "/tab.png");
+        break;
+      }
+      case 3: {
+        activateTab(0);
+        check("switching back shows the first image as it was", _doc->width() == 120 && _doc->active().get(5, 5) == BLACK);
+        _commands.run("view.nextTab");
+        check("Ctrl+Tab steps to the next image", _activeTab == 1 && _doc->width() == 60);
+        openFile(_selftestDir + "/tab.png");
+        check("an open file goes to its tab instead of opening twice", _tabs.size() == 2 && _activeTab == 1);
+        openDocument(Document::blank(30, 30, WHITE));
+        break;
+      }
+      case 6: {
+        writeShot(_selftestDir + "/r14-tabs.png");
+        closeTab(_tabs[_activeTab].id);
+        check("an unchanged tab closes at once", _tabs.size() == 2 && _activeTab == 1);
+        closeTab(_tabs[0].id);
+        check("a changed tab asks before closing", _tabs.size() == 2 && _activeTab == 0 && _popup == "###unsaved");
+        break;
+      }
+      case 8: {
+        // Every tab closed: the blank image left is Untitled-1 again, not the next number
+        _pending = nullptr;
+        while(_tabs.size() > 1) removeTab(_tabs.back().id);
+        removeTab(_tabs[0].id);
+        check("the image left after closing every tab is Untitled-1", _tabs.size() == 1 && tabName(0) == std::string(tr("Untitled")) + "-1");
+        openDocument(Document::blank(30, 30, WHITE));
+        _doc->history.markDirty();
+        openDocument(Document::blank(30, 30, WHITE));
+        check("a second new image takes the next free number", tabName(1) == std::string(tr("Untitled")) + "-2");
+        _round14 = 0;
+        break;
+      }
+    }
+  }
+  #pragma endregion
+
   // One round on its own: it starts at once, and the rest is skipped
   if(_selftestOnly) {
-    if(frame == 3) { if(_selftestOnly == 8) _round8 = frame; else if(_selftestOnly == 9) _round9 = frame; else if(_selftestOnly == 10) _round10 = frame; else if(_selftestOnly == 11) _round11 = frame; }
+    if(frame == 3) { if(_selftestOnly == 8) _round8 = frame; else if(_selftestOnly == 9) _round9 = frame; else if(_selftestOnly == 10) _round10 = frame; else if(_selftestOnly == 11) _round11 = frame; else if(_selftestOnly == 12) _round12 = frame; else if(_selftestOnly == 13) _round13 = frame; else if(_selftestOnly == 14) _round14 = frame; }
     return;
   }
   switch(frame) {
-    #pragma region [ Phase 1: pencil, undo, zoom, save ]
+    #pragma region [ Basics: pencil, undo, zoom, save ]
     case 3: _nav.actualSize(); _secondary = RED; use(ETool::Pencil); break;
     case 5: push(SDL_EVENT_MOUSE_MOTION, cx, cy, 0); push(SDL_EVENT_MOUSE_BUTTON_DOWN, cx, cy, SDL_BUTTON_LEFT); break;
     case 6: push(SDL_EVENT_MOUSE_MOTION, cx + 300, cy, 0); break;
@@ -1364,7 +1644,7 @@ void App::selftestStep(int frame) {
     }
     #pragma endregion
 
-    #pragma region [ Phase 2: selection, brush, move, bucket, picker, layers ]
+    #pragma region [ Selection, brush, move, bucket, picker, layers ]
     case 20: use(ETool::RectSelect); drag(cx - 50, cy - 50, cx + 50, cy + 50, SDL_BUTTON_LEFT); break;
     case 22: {
       IRect b = _doc->selection->bounds();
@@ -1470,7 +1750,7 @@ void App::selftestStep(int frame) {
       break;
     #pragma endregion
 
-    #pragma region [ Phase 3: settings, themes, shortcuts ]
+    #pragma region [ Settings, themes, shortcuts ]
     case 50: {
       _cfg.tools.brushSize = 33; _cfg.checkerSize = 12; _cfg.wheelZooms = true;
       _cfg.shortcuts = { { "edit.undo", { "Ctrl+U" } } };

@@ -270,6 +270,7 @@ public:
     _color = h.color(in.button != SDL_BUTTON_RIGHT);
     _origin = p;
     _midSet = false;
+    _firstLine = false;
     _nodes = { { p, {}, {} }, { p, {}, {} } };
     _dragNode = 1; _dragPart = 4;
     render(h);
@@ -335,7 +336,10 @@ public:
     _dragNode = -1;
     if(closing) { commit(h); return; }
     if(!first || _nodes.size() < 2) return;
-    if(std::hypot(_nodes[1].p.x - _nodes[0].p.x, _nodes[1].p.y - _nodes[0].p.y) * h.nav().view.zoom >= 2) return;
+    if(std::hypot(_nodes[1].p.x - _nodes[0].p.x, _nodes[1].p.y - _nodes[0].p.y) * h.nav().view.zoom >= 2) {
+      _firstLine = true;
+      return;
+    }
     // A click without a drag: a line is dropped, a curve keeps its first node and goes on with clicks
     if(_curve) { _nodes.pop_back(); render(h); }
     else cancel(h);
@@ -370,9 +374,17 @@ public:
     h.doc().onChanged();
   }
 
-  // While a curve is being drawn, Ctrl+Z takes back its last node like Backspace
+  // While a curve is being drawn, Ctrl+Z takes back its last node like Backspace; the first dragged line goes
+  // as a whole, since its start was never placed on its own
   bool undoable() const override { return _curve && !_nodes.empty(); }
-  bool undo(ToolHost& h) override { return undoable() && onKey(h, ImGuiKey_Backspace); }
+  bool undo(ToolHost& h) override {
+    if(!undoable()) return false;
+    if(_firstLine && _nodes.size() == 2) {
+      cancel(h);
+      return true;
+    }
+    return onKey(h, ImGuiKey_Backspace);
+  }
 
   bool onKey(ToolHost& h, ImGuiKey k) override {
     if(_nodes.empty()) return false;
@@ -471,6 +483,7 @@ private:
   bool _midSet = false;  // the middle point follows the ends until it is dragged
   uint32_t _color = 0;
   bool _closed = false;
+  bool _firstLine = false;  // the first two nodes came from one drag
   int _dragNode = -1, _dragPart = 0;  // 0 node, 1/2 handles, 3 new curve node, 4 first drag, 5 line middle, 6 closing drag
   std::pair<bool, bool> _globals{};
 

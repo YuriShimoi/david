@@ -1,5 +1,6 @@
 #include "ui/Commands.h"
 #include "ui/I18n.h"
+#include "platform/Log.h"
 #include <algorithm>
 
 namespace david {
@@ -12,7 +13,9 @@ Command* Commands::find(const std::string& id) {
 static void invoke(Commands& cmds, Command& c) {
   if(!c.run) return;
   if(!c.view && cmds.beforeEdit) cmds.beforeEdit();
-  if(!c.enabled || c.enabled()) c.run();
+  if(c.enabled && !c.enabled()) return;
+  log::info("command " + c.id);
+  c.run();
 }
 
 void Commands::run(const std::string& id) {
