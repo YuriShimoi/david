@@ -7,6 +7,7 @@
 #include "core/io/Svg.h"
 #include "core/Layer.h"
 #include "core/Vector.h"
+#include "platform/Clipboard.h"
 #include "ui/I18n.h"
 #include "ui/Icons.h"
 #include "ui/Widgets.h"
@@ -46,9 +47,12 @@ static std::vector<uint8_t> encodeBmp(const Lifted& img) {
   return out;
 }
 
-static bool putOnClipboard(const Lifted& img, const std::string& svgText) {
+static bool putOnClipboard(SDL_Window* window, const Lifted& img, const std::string& svgText) {
   int w = img.bounds.width();
-  s_png = png::encode(w, img.bounds.height(), [&](int y, uint32_t* row) { std::copy_n(img.px.begin() + size_t(y) * w, w, row); }, 1);
+  int h = img.bounds.height();
+  s_png = png::encode(w, h, [&](int y, uint32_t* row) { std::copy_n(img.px.begin() + size_t(y) * w, w, row); }, 1);
+  // Windows: every format goes on at once (SDL would only put the first image format there)
+  if(platform::putImage(window, s_png, w, h, img.px.data(), svgText)) return true;
   s_bmp = encodeBmp(img);
   s_svg.assign(svgText.begin(), svgText.end());
   const char* mimes[] = { "image/png", "image/bmp", "image/svg+xml" };
@@ -57,6 +61,8 @@ static bool putOnClipboard(const Lifted& img, const std::string& svgText) {
 
 // SVG on the clipboard: David's own objects, or SVG code copied as text (a browser, an editor)
 static std::string clipboardSvg() {
+  std::string own = platform::clipboardSvg();
+  if(!own.empty()) return own;
   size_t size = 0;
   if(SDL_HasClipboardData("image/svg+xml"))
     if(void* data = SDL_GetClipboardData("image/svg+xml", &size)) {
@@ -160,13 +166,13 @@ void App::copyImage(bool merged, bool cut) {
       VectorChange ch(doc);
       std::erase_if(ch.tree().objects, [&](const VecObject& o) { return std::find(doc.selectedObjects.begin(), doc.selectedObjects.end(), o.id) != doc.selectedObjects.end(); });
       ch.tree().touch();
-      if(!putOnClipboard(img, svgText)) return;
+      if(!putOnClipboard(_window, img, svgText)) return;
       ch.commit(N_("Cut"), ICON_FA_SCISSORS);
       doc.selectedObjects.clear();
       return;
     }
   }
-  if(!putOnClipboard(img, svgText)) { showError(std::string(tr("Couldn't copy to the clipboard:")) + " " + SDL_GetError()); return; }
+  if(!putOnClipboard(_window, img, svgText)) { showError(std::string(tr("Couldn't copy to the clipboard:")) + " " + SDL_GetError()); return; }
   if(cut && doc.hasSelection()) selectionOp("erase");
 }
 
@@ -196,14 +202,12 @@ void App::pasteImage(EPaste where) {
   _pasted = std::move(img);
   int w = _pasted.bounds.width(), h = _pasted.bounds.height();
   if(where == EPaste::NewImage) {
-    confirmDiscard([this, w, h] {
-      auto doc = Document::blank(w, h, 0);
-      Layer& l = *doc->layers[0];
-      for(int y = 0; y < h; y++)
-        for(int x = 0; x < w; x++) if(uint32_t p = _pasted.px[size_t(y) * w + x]) l.set(x, y, p);
-      setDocument(std::move(doc));
-      _pasted = {};
-    });
+    auto doc = Document::blank(w, h, 0);
+    Layer& l = *doc->layers[0];
+    for(int y = 0; y < h; y++)
+      for(int x = 0; x < w; x++) if(uint32_t p = _pasted.px[size_t(y) * w + x]) l.set(x, y, p);
+    openDocument(std::move(doc));
+    _pasted = {};
     return;
   }
   _pasteWhere = where;

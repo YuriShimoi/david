@@ -54,6 +54,41 @@ static void selectModeOptions(ToolHost& h) {
   }
 }
 
+// One edge of the canvas for clipping: points with side(p) >= 0 are inside
+struct ClipEdge {
+  bool vertical;
+  double at;
+  double sign;
+  double side(const Point& p) const { return ((vertical ? p.x : p.y) - at) * sign; }
+};
+
+// The polygon cut to the canvas (Sutherland-Hodgman), so a selection being drawn shows only the part it will keep
+static std::vector<Point> clipToCanvas(const std::vector<Point>& pts, const Document& doc) {
+  const ClipEdge edges[] = {
+    { true, 0, 1 },
+    { true, double(doc.width()), -1 },
+    { false, 0, 1 },
+    { false, double(doc.height()), -1 },
+  };
+  std::vector<Point> out = pts;
+  for(const ClipEdge& e : edges) {
+    std::vector<Point> in = std::move(out);
+    out.clear();
+    for(size_t i = 0; i < in.size(); i++) {
+      const Point& a = in[i];
+      const Point& b = in[(i + 1) % in.size()];
+      double sa = e.side(a);
+      double sb = e.side(b);
+      if(sa >= 0) out.push_back(a);
+      if((sa >= 0) != (sb >= 0)) {
+        double t = sa / (sa - sb);
+        out.push_back({ a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t });
+      }
+    }
+  }
+  return out;
+}
+
 static void antsPolyline(ToolHost& h, ImDrawList* dl, const std::vector<Point>& pts, bool closed) {
   float phase = float(ImGui::GetTime() * 8);
   for(size_t i = 0; i + 1 < pts.size() + (closed ? 1 : 0); i++) {
@@ -128,10 +163,14 @@ public:
   }
 
   bool busy() const override { return _active; }
+  bool hidesSelection() const override { return _active && _moved && _mode == ECombine::Replace; }
 
   void overlay(ToolHost& h, ImDrawList* dl, const ToolInput&) override {
     if(!_active || !_moved) return;
-    if(_shape == EShape::Lasso) { antsPolyline(h, dl, _pts, true); return; }
+    if(_shape == EShape::Lasso) {
+      antsPolyline(h, dl, clipToCanvas(_pts, h.doc()), true);
+      return;
+    }
     Point b = constrained();
     std::vector<Point> pts;
     if(_shape == EShape::Rect) {
@@ -141,7 +180,7 @@ public:
       double cx = (_start.x + b.x) / 2, cy = (_start.y + b.y) / 2, rx = std::abs(b.x - _start.x) / 2, ry = std::abs(b.y - _start.y) / 2;
       for(int i = 0; i < 72; i++) pts.push_back({ cx + rx * std::cos(i * 6.2831853 / 72), cy + ry * std::sin(i * 6.2831853 / 72) });
     }
-    antsPolyline(h, dl, pts, true);
+    antsPolyline(h, dl, clipToCanvas(pts, h.doc()), true);
   }
 
   void options(ToolHost& h) override { selectModeOptions(h); }
@@ -221,6 +260,7 @@ public:
   }
 
   bool busy() const override { return !_pts.empty(); }
+  bool hidesSelection() const override { return !_pts.empty() && _mode == ECombine::Replace; }
 
   void commit(ToolHost& h) override {
     if(_pts.size() >= 3) {
@@ -586,6 +626,11 @@ public:
   void drag(ToolHost& h, const ToolInput& in) override { cur(h).drag(h, in); }
   void up(ToolHost& h, const ToolInput& in) override { cur(h).up(h, in); }
   bool busy() const override { for(auto& t : _shapes) if(t->busy()) return true; return false; }
+  bool hidesSelection() const override {
+    for(auto& t : _shapes)
+      if(t->hidesSelection()) return true;
+    return false;
+  }
   void commit(ToolHost& h) override { for(auto& t : _shapes) t->commit(h); }
   void cancel(ToolHost& h) override { for(auto& t : _shapes) t->cancel(h); }
   bool onKey(ToolHost& h, ImGuiKey k) override { return cur(h).onKey(h, k) || escapeDeselects(h, k); }

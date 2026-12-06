@@ -7,6 +7,7 @@
 #include "core/io/Svg.h"
 #include "core/Vector.h"
 #include "core/Layer.h"
+#include "core/Parallel.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cstdio>
@@ -20,7 +21,15 @@ namespace {
 bool pasteFromPng(const std::vector<uint8_t>& bytes, Layer& layer, int x, int y, std::string& error) {
   auto img = png::loadMemory(bytes, error);
   if(!img) return false;
-  const Layer& src = img->active();
+  Layer& src = img->active();
+  // The usual case, a full-size PNG at 0, 0 into an empty cel: the decoded tiles move over as they are
+  bool sameGrid = x == 0 && y == 0 && src.width() == layer.width() && src.height() == layer.height();
+  if(sameGrid && layer.celEmpty(layer.frame())) {
+    for(int ty = 0; ty < src.tilesY(); ty++)
+      for(int tx = 0; tx < src.tilesX(); tx++)
+        if(auto tile = src.takeTile(tx, ty)) layer.putTile(tx, ty, std::move(tile));
+    return true;
+  }
   for(int sy = 0; sy < src.height(); sy++)
     for(int sx = 0; sx < src.width(); sx++)
       if(uint32_t c = src.get(sx, sy); c && layer.contains(sx + x, sy + y)) layer.set(sx + x, sy + y, c);
@@ -40,8 +49,64 @@ std::string hex(uint32_t c) {
   return b;
 }
 
+// The PNG entries, which an autosave stores in the zip as they are: deflating them again shrinks big flat
+// areas a lot more (worth it in a saved file) but costs time
+std::vector<std::string> pngNames(const std::vector<zip::Entry>& entries) {
+  const std::string EXT = ".png";
+  std::vector<std::string> names;
+  for(auto& e : entries) {
+    bool png = e.name.size() > EXT.size() && e.name.compare(e.name.size() - EXT.size(), EXT.size(), EXT) == 0;
+    if(png) names.push_back(e.name);
+  }
+  return names;
+}
+
 #pragma region [ .david ]
-std::vector<uint8_t> davidSave(const Document& d, std::string& error) {
+// Every cel PNG of a .david file, encoded on all cores: frame 0 of each layer (the file older readers open)
+// and, in an animation, each later frame with a cel of its own; plus the merged image when asked for
+struct CelPngs {
+  std::vector<std::vector<std::vector<uint8_t>>> cels;  // [layer][frame]
+  std::vector<uint8_t> merged;
+};
+
+CelPngs encodeCels(const Document& d, bool anim, int level, bool withMerged) {
+  struct Job {
+    int layer;
+    int frame;
+  };
+  std::vector<Job> jobs;
+  CelPngs out;
+  out.cels.resize(d.layers.size());
+  for(int i = 0; i < int(d.layers.size()); i++) {
+    const Layer& l = *d.layers[i];
+    out.cels[i].resize(size_t(d.frameCount()));
+    jobs.push_back({ i, 0 });
+    if(!anim) continue;
+    for(int f = 1; f < d.frameCount(); f++) {
+      int g = 0;
+      while(g < f && !l.linked(f, g)) g++;
+      bool ownCel = g == f && !l.celEmpty(f);
+      if(ownCel) jobs.push_back({ i, f });
+    }
+  }
+  // The merged image is the biggest job, so it goes first
+  int first = withMerged ? 1 : 0;
+  int count = int(jobs.size()) + first;
+  parallelFor(count, [&](int index) {
+    if(index < first) {
+      out.merged = png::encodeFlat(d);
+      return;
+    }
+    const Job& job = jobs[index - first];
+    out.cels[job.layer][job.frame] = png::encodeLayer(*d.layers[job.layer], job.frame, level);
+  });
+  return out;
+}
+
+// fast: quick PNG compression and no merged image (autosave)
+std::vector<uint8_t> davidSave(const Document& d, std::string& error, bool fast = false) {
+  const int FAST_LEVEL = 1;
+  int level = fast ? FAST_LEVEL : -1;
   using json = nlohmann::json;
   json j;
   j["app"] = "david";
@@ -70,13 +135,15 @@ std::vector<uint8_t> davidSave(const Document& d, std::string& error) {
       tags.push_back({ { "name", t.name }, { "from", t.from }, { "to", t.to }, { "direction", dirs[int(t.direction)] }, { "color", hex(t.color) } });
     j["tags"] = tags;
   }
+  CelPngs pngs = encodeCels(d, anim, level, !fast);
+  std::vector<uint8_t> merged = std::move(pngs.merged);
   std::vector<zip::Entry> entries;
   json layers = json::array();
   for(size_t i = 0; i < d.layers.size(); i++) {
     const Layer& l = *d.layers[i];
     std::string file = "layers/" + std::to_string(i) + ".png";
     json lj = { { "name", l.name }, { "visible", l.visible }, { "opacity", l.opacity }, { "blend", blendId(l.blend) }, { "file", file } };
-    entries.push_back({ file, png::encodeLayer(l, 0) });
+    entries.push_back({ file, std::move(pngs.cels[i][0]) });
     if(entries.back().data.empty()) { error = "can't encode layer " + l.name; return {}; }
     // Vector layers (1.2): the objects as SVG next to their rendered PNG, which older readers load instead
     auto svgOf = [&](int f) -> std::string {
@@ -100,7 +167,7 @@ std::vector<uint8_t> davidSave(const Document& d, std::string& error) {
         if(g < f) { cels.push_back({ { "link", g } }); continue; }
         if(l.celEmpty(f)) { cels.push_back(nullptr); continue; }
         std::string cf = f == 0 ? file : "layers/" + std::to_string(i) + "/" + std::to_string(f) + ".png";
-        if(f > 0) entries.push_back({ cf, png::encodeLayer(l, f) });
+        if(f > 0) entries.push_back({ cf, std::move(pngs.cels[i][f]) });
         json cj = { { "file", cf } };
         if(std::string sf = svgOf(f); !sf.empty()) cj["svg"] = sf;
         cels.push_back(cj);
@@ -112,8 +179,78 @@ std::vector<uint8_t> davidSave(const Document& d, std::string& error) {
   j["layers"] = layers;
   std::string text = j.dump(2);
   entries.insert(entries.begin(), { "doc.json", std::vector<uint8_t>(text.begin(), text.end()) });
-  entries.push_back({ "merged.png", png::encodeFlat(d) });
+  if(fast) return zip::write(entries, pngNames(entries));
+  entries.push_back({ "merged.png", std::move(merged) });
   return zip::write(entries, {});
+}
+
+// What every layer of one .david file loads from
+struct LayerSource {
+  const std::vector<zip::Entry>& entries;
+  int width;
+  int height;
+  int frames;
+};
+
+// A vector cel's objects; its pixels stay the saved PNG (fonts or renderers may differ on this machine)
+bool readSvg(const LayerSource& src, const std::string& file, Layer& layer, int frame, std::string& error) {
+  if(file.empty()) return true;
+  const zip::Entry* e = zip::find(src.entries, file);
+  if(!e) {
+    error = "missing " + file;
+    return false;
+  }
+  svg::ReadResult r;
+  if(!svg::read(std::string(e->data.begin(), e->data.end()), r, error)) return false;
+  VecTree& t = vectorTree(layer, frame);
+  t.objects = std::move(r.objects);
+  t.touch();
+  return true;
+}
+
+// One layer with all its cels; null (and error) when a file is missing or broken
+std::unique_ptr<Layer> loadDavidLayer(const nlohmann::json& l, const LayerSource& src, std::string& error) {
+  int n = src.frames;
+  std::unique_ptr<Layer> layer;
+  auto cels = l.value("cels", nlohmann::json::array());
+  if(n > 1 && cels.is_array() && int(cels.size()) == n) {
+    layer = std::make_unique<Layer>(src.width, src.height, "Layer");
+    layer->fitFrames(n, 0);
+    for(int f = 0; f < n; f++) {
+      const auto& c = cels[f];
+      if(c.is_null()) continue;
+      if(c.contains("link")) {
+        int g = c.value("link", 0);
+        if(g >= 0 && g < f) layer->setCel(f, layer->cel(g));
+        continue;
+      }
+      const zip::Entry* e = zip::find(src.entries, c.value("file", ""));
+      if(!e) {
+        error = "missing " + c.value("file", std::string("cel"));
+        return nullptr;
+      }
+      layer->setFrame(f);
+      if(!pasteFromPng(e->data, *layer, 0, 0, error)) return nullptr;
+      if(!readSvg(src, c.value("svg", ""), *layer, f, error)) return nullptr;
+    }
+    layer->setFrame(0);
+  } else {
+    const zip::Entry* e = zip::find(src.entries, l.value("file", ""));
+    if(!e) {
+      error = "missing " + l.value("file", std::string("layer"));
+      return nullptr;
+    }
+    layer = layerFromPng(e->data, src.width, src.height, 0, 0, error);
+    if(!layer) return nullptr;
+    if(!readSvg(src, l.value("svg", ""), *layer, 0, error)) return nullptr;
+    layer->fitFrames(n, 0);
+  }
+  layer->name = l.value("name", "Layer");
+  if(l.value("kind", "") == "vector") layer->kind = ELayerKind::Vector;
+  layer->visible = l.value("visible", true);
+  layer->opacity = uint8_t(std::clamp(l.value("opacity", 255), 0, 255));
+  layer->blend = blendFromId(l.value("blend", "normal").c_str());
+  return layer;
 }
 
 std::unique_ptr<Document> davidLoad(const std::vector<uint8_t>& bytes, std::string& error) {
@@ -144,54 +281,21 @@ std::unique_ptr<Document> davidLoad(const std::vector<uint8_t>& bytes, std::stri
       doc->tags.push_back(tag);
     }
   }
-  int n = doc->frameCount();
-  // A vector cel's objects; its pixels stay the saved PNG (fonts or renderers may differ on this machine)
-  auto readSvg = [&](const std::string& file, Layer& layer, int frame) {
-    if(file.empty()) return true;
-    const zip::Entry* e = zip::find(entries, file);
-    if(!e) { error = "missing " + file; return false; }
-    svg::ReadResult r;
-    if(!svg::read(std::string(e->data.begin(), e->data.end()), r, error)) return false;
-    VecTree& t = vectorTree(layer, frame);
-    t.objects = std::move(r.objects);
-    t.touch();
-    return true;
-  };
-  for(auto& l : j.value("layers", nlohmann::json::array())) {
-    std::unique_ptr<Layer> layer;
-    auto cels = l.value("cels", nlohmann::json::array());
-    if(n > 1 && cels.is_array() && int(cels.size()) == n) {
-      layer = std::make_unique<Layer>(w, h, "Layer");
-      layer->fitFrames(n, 0);
-      for(int f = 0; f < n; f++) {
-        const auto& c = cels[f];
-        if(c.is_null()) continue;
-        if(c.contains("link")) {
-          int g = c.value("link", 0);
-          if(g >= 0 && g < f) layer->setCel(f, layer->cel(g));
-          continue;
-        }
-        const zip::Entry* e = zip::find(entries, c.value("file", ""));
-        if(!e) { error = "missing " + c.value("file", std::string("cel")); return nullptr; }
-        layer->setFrame(f);
-        if(!pasteFromPng(e->data, *layer, 0, 0, error)) return nullptr;
-        if(!readSvg(c.value("svg", ""), *layer, f)) return nullptr;
-      }
-      layer->setFrame(0);
-    } else {
-      const zip::Entry* e = zip::find(entries, l.value("file", ""));
-      if(!e) { error = "missing " + l.value("file", std::string("layer")); return nullptr; }
-      layer = layerFromPng(e->data, w, h, 0, 0, error);
-      if(!layer) return nullptr;
-      if(!readSvg(l.value("svg", ""), *layer, 0)) return nullptr;
-      layer->fitFrames(n, 0);
+  // Each layer decodes on a core of its own; the bottom-most error is the one reported
+  const nlohmann::json layerList = j.value("layers", nlohmann::json::array());
+  int count = int(layerList.size());
+  std::vector<std::unique_ptr<Layer>> loaded(static_cast<size_t>(count));
+  std::vector<std::string> errors(static_cast<size_t>(count));
+  LayerSource source{ entries, w, h, doc->frameCount() };
+  parallelFor(count, [&](int index) {
+    loaded[index] = loadDavidLayer(layerList.at(size_t(index)), source, errors[index]);
+  });
+  for(int i = 0; i < count; i++) {
+    if(!loaded[i]) {
+      error = errors[i];
+      return nullptr;
     }
-    layer->name = l.value("name", "Layer");
-    if(l.value("kind", "") == "vector") layer->kind = ELayerKind::Vector;
-    layer->visible = l.value("visible", true);
-    layer->opacity = uint8_t(std::clamp(l.value("opacity", 255), 0, 255));
-    layer->blend = blendFromId(l.value("blend", "normal").c_str());
-    doc->layers.push_back(std::move(layer));
+    doc->layers.push_back(std::move(loaded[i]));
   }
   if(doc->layers.empty()) { error = "no layers"; return nullptr; }
   doc->activeLayer = std::clamp(j.value("active", 0), 0, int(doc->layers.size()) - 1);
@@ -295,6 +399,17 @@ std::vector<uint8_t> oraSave(const Document& d, std::string& error) {
   char head[160];
   std::snprintf(head, sizeof head, "<?xml version='1.0' encoding='UTF-8'?>\n<image version=\"0.0.3\" w=\"%d\" h=\"%d\" xres=\"%g\" yres=\"%g\">\n <stack>\n", d.width(), d.height(), d.dpi, d.dpi);
   std::string xml = head;
+  // Every PNG encoded on all cores first: the merged image, the thumbnail's pixels, then the layers
+  const int EXTRA_JOBS = 2;
+  int layerCount = int(d.layers.size());
+  std::vector<std::vector<uint8_t>> layerPngs(static_cast<size_t>(layerCount));
+  std::vector<uint8_t> mergedPng;
+  std::vector<uint32_t> flat;
+  parallelFor(layerCount + EXTRA_JOBS, [&](int index) {
+    if(index == 0) mergedPng = png::encodeFlat(d);
+    else if(index == 1) flat = flattenPixels(d);
+    else layerPngs[size_t(index - EXTRA_JOBS)] = png::encodeLayer(*d.layers[size_t(index - EXTRA_JOBS)]);
+  });
   // stack.xml lists the top layer first
   for(int i = int(d.layers.size()) - 1; i >= 0; i--) {
     const Layer& l = *d.layers[i];
@@ -305,17 +420,16 @@ std::vector<uint8_t> oraSave(const Document& d, std::string& error) {
     xml += "  <layer name=\"" + xmlEscape(l.name) + "\" src=\"" + file + "\" x=\"0\" y=\"0\" opacity=\"" + attrs + "\" visibility=\"" +
            (l.visible ? "visible" : "hidden") + "\" composite-op=\"" + (op ? op : std::string("david:") + blendId(l.blend)) + "\"" +
            (i == d.activeLayer ? " selected=\"true\"" : "") + "/>\n";
-    entries.push_back({ file, png::encodeLayer(l) });
+    entries.push_back({ file, std::move(layerPngs[size_t(i)]) });
     if(entries.back().data.empty()) { error = "can't encode layer " + l.name; return {}; }
   }
   xml += " </stack>\n</image>\n";
   entries.insert(entries.begin() + 1, { "stack.xml", std::vector<uint8_t>(xml.begin(), xml.end()) });
-  entries.push_back({ "mergedimage.png", png::encodeFlat(d) });
+  entries.push_back({ "mergedimage.png", std::move(mergedPng) });
   // The thumbnail fits in 256 × 256
   int tw = d.width(), th = d.height();
   double k = std::min(1.0, 256.0 / std::max(tw, th));
   tw = std::max(1, int(tw * k)); th = std::max(1, int(th * k));
-  auto flat = flattenPixels(d);
   entries.push_back({ "Thumbnails/thumbnail.png", png::encode(tw, th, [&](int y, uint32_t* row) {
     int sy = std::min(d.height() - 1, int(y / k));
     for(int x = 0; x < tw; x++) row[x] = flat[size_t(sy) * d.width() + std::min(d.width() - 1, int(x / k))];
@@ -336,14 +450,34 @@ std::unique_ptr<Document> oraLoad(const std::vector<uint8_t>& bytes, std::string
   auto doc = std::make_unique<Document>(w, h);
   if(!images[0]["xres"].empty()) doc->dpi = std::atof(images[0]["xres"].c_str());
   auto layers = elements(xml, "layer");
+  // The PNGs decode on all cores; each element's attributes are only read there
+  int count = int(layers.size());
+  std::vector<std::unique_ptr<Layer>> decoded(static_cast<size_t>(count));
+  std::vector<std::string> errors(static_cast<size_t>(count));
+  parallelFor(count, [&](int index) {
+    const auto& attrs = layers[size_t(index)];
+    auto value = [&](const char* key) {
+      auto it = attrs.find(key);
+      return it == attrs.end() ? std::string() : it->second;
+    };
+    const zip::Entry* e = zip::find(entries, value("src"));
+    if(!e) {
+      errors[size_t(index)] = "missing " + value("src");
+      return;
+    }
+    int x = std::atoi(value("x").c_str());
+    int y = std::atoi(value("y").c_str());
+    decoded[size_t(index)] = layerFromPng(e->data, w, h, x, y, errors[size_t(index)]);
+  });
   // Bottom layer first in David
   int active = -1;
   for(int i = int(layers.size()) - 1; i >= 0; i--) {
     auto& a = layers[i];
-    const zip::Entry* e = zip::find(entries, a["src"]);
-    if(!e) { error = "missing " + a["src"]; return nullptr; }
-    auto layer = layerFromPng(e->data, w, h, std::atoi(a["x"].c_str()), std::atoi(a["y"].c_str()), error);
-    if(!layer) return nullptr;
+    auto layer = std::move(decoded[size_t(i)]);
+    if(!layer) {
+      error = errors[size_t(i)];
+      return nullptr;
+    }
     layer->name = a.count("name") ? a["name"] : "Layer";
     layer->visible = a["visibility"] != "hidden";
     layer->opacity = uint8_t(std::clamp(int(std::lround((a.count("opacity") ? std::atof(a["opacity"].c_str()) : 1.0) * 255)), 0, 255));
@@ -356,6 +490,10 @@ std::unique_ptr<Document> oraLoad(const std::vector<uint8_t>& bytes, std::string
   return doc;
 }
 #pragma endregion
+}
+
+std::vector<uint8_t> davidSaveFast(const Document& d, std::string& error) {
+  return davidSave(d, error, true);
 }
 
 bool registerLayeredFormats() {

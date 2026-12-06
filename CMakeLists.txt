@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(david VERSION 1.2.2 LANGUAGES C CXX)
+project(david VERSION 1.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -35,6 +35,9 @@ if(WIN32)
 endif()
 if(MSVC)
   add_compile_options(/W3 /utf-8 /permissive-)
+  # Release builds keep a .pdb next to the exe (packages leave it out), so crash report stacks can be read
+  add_compile_options($<$<CONFIG:Release>:/Z7>)
+  add_link_options($<$<CONFIG:Release>:/DEBUG> $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
 endif()
 
 #region [ core ]

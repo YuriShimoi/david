@@ -4,6 +4,9 @@
 #include "core/io/Formats.h"
 #include "core/io/Png.h"
 #include "platform/Accent.h"
+#include "platform/Crash.h"
+#include "platform/Instance.h"
+#include "platform/Log.h"
 #include "platform/Paths.h"
 #include "ui/I18n.h"
 #include "ui/Icons.h"
@@ -14,6 +17,7 @@
 #include <imgui_impl_opengl3.h>
 #include <imgui_impl_sdl3.h>
 #include <imgui_internal.h>
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -22,7 +26,7 @@ namespace david {
 
 static Uint32 s_fileEvent = 0, s_tickEvent = 0;
 enum EFileDialog { FILE_OPEN = 1, FILE_SAVE = 2, FILE_PALETTE_LOAD = 3, FILE_PALETTE_SAVE = 4, FILE_EFFECT_PARAM = 5, FILE_EXPORT_ANIM = 6, FILE_IMPORT_SHEET = 7,
-                   FILE_IMPORT_SVG = 8, FILE_EXPORT_SVG = 9 };
+                   FILE_IMPORT_SVG = 8, FILE_EXPORT_SVG = 9, FILE_FROM_INSTANCE = 10 };
 // Open lists every format that loads; Save As every one that saves
 static const SDL_DialogFileFilter OPEN_FILTER[] = { { "Images", "png;david;ora;webp;jpg;jpeg;bmp;tga;gif;qoi" }, { "All files", "*" } };
 // With vector support on, SVG opens too
@@ -41,13 +45,87 @@ static void SDLCALL onFileDialog(void* userdata, const char* const* files, int) 
   SDL_PushEvent(&ev);
 }
 
+static void SDLCALL logSdl(void*, int, SDL_LogPriority priority, const char* message) {
+  std::string text = std::string("SDL: ") + message;
+  if(priority >= SDL_LOG_PRIORITY_ERROR) log::error(text);
+  else if(priority >= SDL_LOG_PRIORITY_WARN) log::warn(text);
+  else log::info(text);
+}
+
+// Files to hand to a running David: every argument is a file, besides --dev and --config-dir (test starts
+// with other flags keep their own window), made absolute because the running David has another working folder
+static std::vector<std::string> plainFiles(int argc, char** argv, bool& plain, std::string& configDir) {
+  std::vector<std::string> files;
+  plain = true;
+  for(int i = 1; i < argc; i++) {
+    std::string arg = argv[i];
+    if(arg == "--dev") continue;
+    if(arg == "--dev-display" && i + 1 < argc) {
+      i++;
+      continue;
+    }
+    if(arg == "--config-dir" && i + 1 < argc) {
+      configDir = argv[++i];
+      continue;
+    }
+    if(arg.rfind("--", 0) == 0) {
+      plain = false;
+      return {};
+    }
+    std::error_code ec;
+    std::filesystem::path full = std::filesystem::absolute(pathFromUtf8(arg), ec);
+    files.push_back(ec ? arg : pathToUtf8(full));
+  }
+  return files;
+}
+
+static void forwardedFile(const std::string& path) {
+  SDL_Event ev{};
+  ev.type = s_fileEvent;
+  ev.user.code = FILE_FROM_INSTANCE;
+  ev.user.data1 = SDL_strdup(path.c_str());
+  SDL_PushEvent(&ev);
+}
+
 #pragma region [ Init ]
 bool App::init(int argc, char** argv) {
   for(int i = 1; i + 1 < argc; i++)
     if(std::string(argv[i]) == "--selftest") { paths::overrideConfigDir(std::string(argv[i + 1]) + "/config"); _selftestMods = true; }
+  // Dev flag: a config folder of its own, for checks that must not touch the real settings
+  for(int i = 1; i + 1 < argc; i++) if(std::string(argv[i]) == "--config-dir") paths::overrideConfigDir(std::string(argv[i + 1]) + "/");
+  // One David per user: files opened while one runs become tabs there, and this start ends before it logs.
+  // A David with its own config folder (dev checks) has a channel of its own.
+  bool plain = false;
+  std::string configDir;
+  std::vector<std::string> files = plainFiles(argc, argv, plain, configDir);
+  std::string channel = configDir.empty() ? "" : std::to_string(std::hash<std::string>{}(configDir));
+  if(!files.empty() && platform::sendToRunning(channel, files)) {
+    _handedOff = true;
+    return false;
+  }
+  log::start(paths::configDir() + "logs/");
+  crash::install(log::folder());
+  SDL_SetLogOutputFunction(logSdl, nullptr);
+  log::info(crash::systemInfo());
+  std::string commandLine;
+  for(int i = 1; i < argc; i++) commandLine += std::string(" ") + argv[i];
+  if(!commandLine.empty()) log::info("arguments:" + commandLine);
+  log::info("memory: " + crash::memoryInfo());
+  _crashedLog = log::unfinishedSession();
+  findRecoveryOffer();
   if(!SDL_Init(SDL_INIT_VIDEO)) { SDL_Log("SDL_Init: %s", SDL_GetError()); return false; }
   s_fileEvent = SDL_RegisterEvents(2);
   s_tickEvent = s_fileEvent + 1;
+  if(plain && !platform::listenForFiles(channel, forwardedFile) && !files.empty()) {
+    // Another David started at the same moment and took the listening spot: the files go there
+    if(platform::sendToRunning(channel, files)) {
+      log::info("files handed to the David that started at the same time");
+      _handedOff = true;
+      crash::uninstall();
+      log::stop();
+      return false;
+    }
+  }
 
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
@@ -82,9 +160,18 @@ bool App::init(int argc, char** argv) {
   SDL_GL_SetSwapInterval(1);
   if(!gladLoadGLLoader(reinterpret_cast<GLADloadproc>(SDL_GL_GetProcAddress))) { SDL_Log("glad failed"); return false; }
   if(!_renderer.init()) { SDL_Log("renderer init failed"); return false; }
+  auto glText = [](GLenum name) {
+    const GLubyte* text = glGetString(name);
+    return text ? std::string(reinterpret_cast<const char*>(text)) : std::string("?");
+  };
+  log::info("GL: " + glText(GL_RENDERER) + " | " + glText(GL_VENDOR) + " | " + glText(GL_VERSION));
+  log::info("display scale " + std::to_string(scale));
 
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
+  // Ctrl+Tab steps through the image tabs, not ImGui's window switcher
+  GImGui->ConfigNavWindowingKeyNext = 0;
+  GImGui->ConfigNavWindowingKeyPrev = 0;
   ImGuiIO& io = ImGui::GetIO();
   // The system cursor stays as the user set it: ImGui never swaps it (resize arrows, text beam, hidden)
   io.ConfigFlags |= ImGuiConfigFlags_DockingEnable | ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NoMouseCursorChange;
@@ -135,20 +222,27 @@ bool App::init(int argc, char** argv) {
 
   setDocument(Document::blank(_cfg.newW, _cfg.newH, WHITE));
   bool dev = false;
+  bool devPrimary = false;  // --dev-display primary: dev windows on the primary display instead
   for(int i = 1; i < argc; i++) {
     std::string arg = argv[i];
     if(arg == "--dev") dev = true;
+    else if(arg == "--dev-display" && i + 1 < argc) devPrimary = std::string(argv[++i]) == "primary";
     else if(arg == "--shot" && i + 1 < argc) _shotPath = argv[++i];
     else if(arg == "--selftest" && i + 1 < argc) { _selftestDir = argv[++i]; _shotPath = _selftestDir + "/selftest.png"; }
     else if(arg == "--selftest-round" && i + 1 < argc) _selftestOnly = std::atoi(argv[++i]);
+    else if(arg == "--crash-test" && i + 1 < argc) _crashTest = argv[++i];
+    else if(arg == "--autosave-every-ms" && i + 1 < argc) _autosaveTestMs = uint64_t(std::atoll(argv[++i]));
+    else if(arg == "--recovery-answer" && i + 1 < argc) _recoveryAnswer = argv[++i];
+    else if(arg == "--config-dir" && i + 1 < argc) i++;
     else openFile(arg);
   }
   if(dev || !_shotPath.empty()) {
-    // Dev check: put the window on a secondary display when there is one, out of the way
+    // Dev check: put the window on a secondary display when there is one, out of the way (or on the primary one)
     int n = 0;
     SDL_DisplayID* displays = SDL_GetDisplays(&n);
     for(int i = 0; i < n; i++) {
-      if(displays[i] == SDL_GetPrimaryDisplay()) continue;
+      bool primary = displays[i] == SDL_GetPrimaryDisplay();
+      if(primary != devPrimary) continue;
       SDL_Rect r;
       SDL_GetDisplayUsableBounds(displays[i], &r);
       SDL_SetWindowPosition(_window, r.x + 40, r.y + 40);
@@ -234,6 +328,7 @@ void App::syncShortcuts() {
 // Returns true when something visible changed and a frame is needed
 bool App::onTick() {
   bool changed = false;
+  tickAutosave();
   int64_t stamp = _themes.stamp(_themeId);
   if(stamp != _themeStamp) {
     _themeStamp = stamp;
@@ -281,9 +376,12 @@ void App::setupCommands() {
     if(!_newFromClipboard) { _newW = _cfg.newW; _newH = _cfg.newH; }
     _popup = "###new";
   } });
-  add({ "file.open", N_("Open"), ICON_FA_FOLDER_OPEN, { CTRL | ImGuiKey_O }, [this] { confirmDiscard([this] { showOpenDialog(); }); } });
+  add({ "file.open", N_("Open"), ICON_FA_FOLDER_OPEN, { CTRL | ImGuiKey_O }, [this] { showOpenDialog(); } });
   add({ "file.save", N_("Save"), ICON_FA_FLOPPY_DISK, { CTRL | ImGuiKey_S }, [this] { save(); } });
   add({ "file.saveAs", N_("Save As"), ICON_FA_FILE_EXPORT, { CTRL | SHIFT | ImGuiKey_S }, [this] { saveAs(); } });
+  add({ "file.close", N_("Close"), ICON_FA_XMARK, { CTRL | ImGuiKey_W }, [this] { closeTab(_tabs[_activeTab].id); } });
+  view({ "view.nextTab", N_("Next Image"), ICON_FA_ARROW_RIGHT, { CTRL | ImGuiKey_Tab }, [this] { stepTab(1); } });
+  view({ "view.prevTab", N_("Previous Image"), ICON_FA_ARROW_LEFT, { CTRL | SHIFT | ImGuiKey_Tab }, [this] { stepTab(-1); } });
   add({ "file.exit", N_("Exit"), ICON_FA_RIGHT_FROM_BRACKET, { CTRL | ImGuiKey_Q }, [this] { requestQuit(); } });
 
   add({ "edit.undo", N_("Undo"), ICON_FA_ROTATE_LEFT, { CTRL | ImGuiKey_Z }, [this] {
@@ -410,6 +508,22 @@ void App::setupCommands() {
     for(auto& t : _tools) if(t->key == key) { label += (label.empty() ? "" : " / ") + std::string(t->name); if(!*icon) icon = t->icon; }
     add({ std::string("tool.") + ImGui::GetKeyName(key), label, icon, { key }, [this, key] { toolKey(key); } });
   }
+  // Keys 1 to 0: the tool strip's first ten tools, top to bottom
+  const ImGuiKey numberKeys[] = { ImGuiKey_1, ImGuiKey_2, ImGuiKey_3, ImGuiKey_4, ImGuiKey_5,
+                                  ImGuiKey_6, ImGuiKey_7, ImGuiKey_8, ImGuiKey_9, ImGuiKey_0 };
+  const ImGuiKey keypadKeys[] = { ImGuiKey_Keypad1, ImGuiKey_Keypad2, ImGuiKey_Keypad3, ImGuiKey_Keypad4,
+                                  ImGuiKey_Keypad5, ImGuiKey_Keypad6, ImGuiKey_Keypad7, ImGuiKey_Keypad8,
+                                  ImGuiKey_Keypad9, ImGuiKey_Keypad0 };
+  for(int n = 0; n < TOOL_NUMBERS; n++) {
+    std::string number = std::to_string((n + 1) % 10);
+    Command c;
+    c.id = "tool.number" + number;
+    c.label = "Tool " + number;
+    c.chords = { numberKeys[n], keypadKeys[n] };
+    c.run = [this, n] { numberedTool(n); };
+    c.enabled = [this] { return _cfg.toolNumbers; };
+    view(std::move(c));
+  }
   view({ "color.swap", N_("Swap Colors"), ICON_FA_RIGHT_LEFT, { ImGuiKey_X }, [this] { std::swap(_primary, _secondary); } });
   view({ "brush.smaller", N_("Brush Width -1"), ICON_FA_CIRCLE_MINUS, { ImGuiKey_LeftBracket }, [this] { _cfg.tools.brushSize = std::max(1, _cfg.tools.brushSize - 1); }, nullptr, true });
   view({ "brush.bigger", N_("Brush Width +1"), ICON_FA_CIRCLE_PLUS, { ImGuiKey_RightBracket }, [this] { _cfg.tools.brushSize = std::min(2000, _cfg.tools.brushSize + 1); }, nullptr, true });
@@ -436,13 +550,21 @@ void App::run() {
     SDL_Event e;
     bool active = SDL_GetTicks() <= _redrawUntil || animating() || !_shotPath.empty();
     while(SDL_PollEvent(&e)) {
+      // The watchdog counts only the work between events, not the waiting for them
+      crash::busy("an input event");
+      bool changed = e.type != s_tickEvent || onTick();
+      if(e.type != s_tickEvent) handleEvent(e);
+      crash::idle();
       // The tick alone doesn't redraw unless it changed something
-      if(e.type == s_tickEvent) { if(!onTick()) continue; }
-      else handleEvent(e);
+      if(!changed) continue;
       _redrawUntil = SDL_GetTicks() + 700;
       active = true;
     }
-    if(active) frame();
+    if(active) {
+      crash::busy("a frame");
+      frame();
+      crash::idle();
+    }
   }
 }
 
@@ -451,6 +573,8 @@ bool App::animating() const {
 }
 
 void App::shutdown() {
+  platform::stopListening();
+  finishAutosave(true);
   std::string err;
   syncShortcuts();
   if(_shotPath.empty()) _cfg.save(_settingsPath, err);
@@ -466,6 +590,8 @@ void App::shutdown() {
   SDL_GL_DestroyContext(_gl);
   SDL_DestroyWindow(_window);
   SDL_Quit();
+  crash::uninstall();
+  log::stop();
 }
 
 float App::density() const {
@@ -488,7 +614,7 @@ void App::handleEvent(const SDL_Event& e) {
       if(e.drop.data) {
         std::string path = e.drop.data;
         commitTool();
-        confirmDiscard([this, path] { openFile(path); });
+        openFile(path);
       }
       break;
     case SDL_EVENT_KEY_DOWN:
@@ -509,6 +635,14 @@ void App::handleEvent(const SDL_Event& e) {
       if(e.type == s_fileEvent) {
         char* path = static_cast<char*>(e.user.data1);
         if(e.user.code == FILE_OPEN && path) openFile(path);
+        if(e.user.code == FILE_FROM_INSTANCE && path) {
+          // Opened from Explorer while David runs: a tab here, and the window comes forward
+          log::info("file from another start: " + std::string(path));
+          if(SDL_GetWindowFlags(_window) & SDL_WINDOW_MINIMIZED) SDL_RestoreWindow(_window);
+          SDL_RaiseWindow(_window);
+          commitTool();
+          openFile(path);
+        }
         if(e.user.code == FILE_EXPORT_ANIM && path) exportAnimation(path);
         if(e.user.code == FILE_IMPORT_SVG && path) importSvg(path, false);
         if(e.user.code == FILE_EXPORT_SVG && path) exportSvg(path);
@@ -632,6 +766,7 @@ void App::frame() {
   ImGuiID dock = ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport(), ImGuiDockNodeFlags_PassthruCentralNode | ImGuiDockNodeFlags_NoDockingOverCentralNode);
   if(_freshLayout) { buildDefaultLayout(dock); _freshLayout = false; if(_cfg.floatingWindows) _floatReset = true; }
   _dockId = dock;
+  if(ImGuiDockNode* central = ImGui::DockBuilderGetCentralNode(dock)) drawTabBar(central);
   tickPlayback();
   drawLayersWindow();
   drawHistoryWindow();
@@ -649,12 +784,15 @@ void App::frame() {
   _floatReset = false;
   drawDialogs();
 
-  // The canvas fills the dockspace's central node
   float d = ImGui::GetIO().DisplayFramebufferScale.x;
   int fbW, fbH;
   SDL_GetWindowSizeInPixels(_window, &fbW, &fbH);
-  if(ImGuiDockNode* central = ImGui::DockBuilderGetCentralNode(dock))
-    _nav.setViewport(int(central->Pos.x * d), int(central->Pos.y * d), int(central->Size.x * d), int(central->Size.y * d), fbH);
+  // The canvas fills the dockspace's central node below the tab strip
+  if(ImGuiDockNode* central = ImGui::DockBuilderGetCentralNode(dock)) {
+    float top = central->Pos.y + _tabBarHeight;
+    float height = std::max(1.f, central->Size.y - _tabBarHeight);
+    _nav.setViewport(int(central->Pos.x * d), int(top * d), int(central->Size.x * d), int(height * d), fbH);
+  }
   drawOverlays();
 
   updateCursor();
@@ -684,7 +822,7 @@ void App::frame() {
   if(!_shotPath.empty()) {
     _shotFrames++;
     if(!_selftestDir.empty()) selftestStep(_shotFrames);
-    if(_shotFrames >= (_selftestDir.empty() ? 20 : 320) && !_reloadAt && !_round2 && !_round3 && !_round4 && !_round5 && !_round6 && !_round7 && !_round8 && !_round9 && !_round10 && !_round11) {
+    if(_shotFrames >= (_selftestDir.empty() ? 20 : 320) && !_reloadAt && !_round2 && !_round3 && !_round4 && !_round5 && !_round6 && !_round7 && !_round8 && !_round9 && !_round10 && !_round11 && !_round12 && !_round13 && !_round14) {
       if(!_selftestDir.empty()) {
         std::ofstream out(pathFromUtf8(_selftestDir + "/selftest.txt"));
         out << _selftestLog;
@@ -693,7 +831,98 @@ void App::frame() {
     }
   }
   SDL_GL_SwapWindow(_window);
-  if(_docSeen != _doc->revision) { _docSeen = _doc->revision; updateTitle(); _thumbs.prune(*_doc); }
+  checkGlErrors();
+  if(_docSeen != _doc->revision) { _docSeen = _doc->revision; updateTitle(); _thumbs.prune(*_doc); updateCrashState(); }
+  if(!_crashTest.empty()) runCrashTest();
+}
+
+void App::updateCrashState() {
+  if(!_doc) return;
+  const Document& d = *_doc;
+  const Layer& layer = *d.layers[d.activeLayer];
+  const char* kind = layer.kind == ELayerKind::Vector ? "vector" : "raster";
+  size_t historyMb = d.history.bytes() / (1024 * 1024);
+  std::string file = d.path.empty() ? "unsaved" : pathToUtf8(pathFromUtf8(d.path).filename());
+  char text[512];
+  std::snprintf(text, sizeof text, "image %dx%d, %d layers (active %d, %s), frame %d of %d, history %d steps / %zu MB, "
+                "tool %s, %s",
+                d.width(), d.height(), int(d.layers.size()), d.activeLayer + 1, kind, d.activeFrame + 1, d.frameCount(),
+                int(d.history.count()), historyMb, _tools[_tool]->name, file.c_str());
+  crash::setState(text);
+}
+
+void App::checkGlErrors() {
+  // Reading the error also clears it, so each frame sees only its own
+  GLenum error = glGetError();
+  if(error != GL_OUT_OF_MEMORY) return;
+  _glOutOfMemory++;
+  // The first one, then every hundredth, so a starved driver doesn't flood the log
+  const int EVERY = 100;
+  if(_glOutOfMemory % EVERY == 1) {
+    log::error("GL out of memory (" + std::to_string(_glOutOfMemory) + " so far); " + crash::memoryInfo());
+  }
+}
+
+void App::drawCrashNotice() {
+  bool hasNews = !_crashedLog.empty() || !_offer.stem.empty();
+  bool wanted = hasNews && _selftestDir.empty() && !_crashNoticeShown;
+  if(wanted) {
+    _crashNoticeShown = true;
+    ImGui::OpenPopup("###crashed");
+  }
+  ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, { 0.5f, 0.5f });
+  std::string title = std::string(ICON_FA_CIRCLE_EXCLAMATION "  ") + tr("Closed unexpectedly") + "###crashed";
+  // With an autosave to offer there is no close button: the copy is restored or discarded on purpose
+  bool open = true;
+  bool* closer = _offer.stem.empty() ? &open : nullptr;
+  if(!ImGui::BeginPopupModal(title.c_str(), closer, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
+  ImGui::TextUnformatted(tr("David closed unexpectedly last time. Its log can help find out why."));
+  std::string crashedLog = _crashedLog.empty() ? _offer.stem + ".log" : _crashedLog;
+  ImGui::TextDisabled("%s", (log::folder() + crashedLog).c_str());
+  ImGui::Spacing();
+  if(!_offer.stem.empty()) {
+    // One image by name and layers; several by count
+    std::string what;
+    if(_offer.images.size() == 1) {
+      const RecoveryImage& image = _offer.images[0];
+      std::string name = image.path.empty() ? tr("Untitled") : pathToUtf8(pathFromUtf8(image.path).filename());
+      what = name + ", " + std::to_string(image.layers) + " " + tr("layers");
+    } else {
+      what = std::to_string(_offer.images.size()) + " " + tr("images");
+    }
+    std::string saved = std::string(tr("Autosaved")) + " " + _offer.time + ":  " + what;
+    ImGui::TextUnformatted(saved.c_str());
+    ImGui::Spacing();
+    bool answerRestore = _recoveryAnswer == "restore";
+    bool answerDiscard = _recoveryAnswer == "discard";
+    _recoveryAnswer.clear();
+    if(ImGui::Button(tr("Restore")) || answerRestore) {
+      restoreRecovery();
+      ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if(ImGui::Button(tr("Discard")) || answerDiscard) {
+      discardRecovery();
+      ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if(ImGui::Button(tr("Open Log Folder"))) openLogFolder();
+    ImGui::EndPopup();
+    return;
+  }
+  if(ImGui::Button(tr("Open Log Folder"))) {
+    openLogFolder();
+    ImGui::CloseCurrentPopup();
+  }
+  ImGui::SameLine();
+  if(ImGui::Button(tr("OK")) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+  ImGui::EndPopup();
+}
+
+void App::openLogFolder() {
+  std::string url = "file:///" + log::folder();
+  std::replace(url.begin(), url.end(), '\\', '/');
+  SDL_OpenURL(url.c_str());
 }
 
 void App::saveShot(int fbW, int fbH) {
@@ -720,7 +949,7 @@ void App::writeShot(const std::string& path) {
 }
 
 void App::updateTitle() {
-  std::string name = _doc->path.empty() ? tr("Untitled") : pathToUtf8(pathFromUtf8(_doc->path).filename());
+  std::string name = tabName(_activeTab);
   std::string title = name + (_doc->modified() ? "*" : "") + " - David";
   if(title != _title) { _title = title; SDL_SetWindowTitle(_window, title.c_str()); }
 }
@@ -730,7 +959,7 @@ void App::updateTitle() {
 void App::drawMenu() {
   if(!ImGui::BeginMainMenuBar()) return;
   if(ImGui::BeginMenu(tr("File"))) {
-    for(auto id : { "file.new", "file.open", "file.save", "file.saveAs" }) _commands.menuItem(id);
+    for(auto id : { "file.new", "file.open", "file.save", "file.saveAs", "file.close" }) _commands.menuItem(id);
     ImGui::Separator();
     _commands.menuItem("file.importSheet");
     _commands.menuItem("file.exportAnim");
@@ -814,6 +1043,7 @@ void App::drawMenu() {
   drawModsMenu();
   if(ImGui::BeginMenu(tr("Help"))) {
     if(ImGui::MenuItem((std::string(ICON_FA_BOOK "  ") + tr("Modding guide")).c_str())) openGuide();
+    if(ImGui::MenuItem((std::string(ICON_FA_FOLDER_OPEN "  ") + tr("Open Log Folder")).c_str())) openLogFolder();
     _commands.menuItem("help.about");
     ImGui::EndMenu();
   }
@@ -821,9 +1051,16 @@ void App::drawMenu() {
   // Window toggles on the right: lit when the window is open
   struct Toggle { const char* id; bool* shown; };
   // Only the icon's color shows the state: accent when open, muted when closed
-  Toggle toggles[] = { { "view.colors", &_cfg.showColors }, { "view.layers", &_cfg.showLayers }, { "view.history", &_cfg.showHistory }, { "view.timeline", &_cfg.showTimeline } };
+  std::vector<Toggle> toggles;
+  toggles.push_back({ "view.colors", &_cfg.showColors });
+  // The Object window exists only with vector support on
+  if(_cfg.betaVector) toggles.push_back({ "view.object", &_cfg.showObject });
+  toggles.push_back({ "view.layers", &_cfg.showLayers });
+  toggles.push_back({ "view.history", &_cfg.showHistory });
+  toggles.push_back({ "view.timeline", &_cfg.showTimeline });
   float btn = ImGui::GetFrameHeight();
-  ImGui::SameLine(ImGui::GetWindowWidth() - (btn + 2) * std::size(toggles) - ImGui::GetStyle().WindowPadding.x - 8 * _dpi);
+  float togglesW = (btn + 2) * toggles.size();
+  ImGui::SameLine(ImGui::GetWindowWidth() - togglesW - ImGui::GetStyle().WindowPadding.x - 8 * _dpi);
   for(auto& t : toggles) {
     Command* c = _commands.find(t.id);
     if(!c) continue;
@@ -952,7 +1189,7 @@ void App::drawDialogs() {
     if(ok) {
       ImGui::CloseCurrentPopup();
       if(!_newFromClipboard) { _cfg.newW = _newW; _cfg.newH = _newH; }
-      confirmDiscard([this, w = _newW, h = _newH] { setDocument(Document::blank(w, h, WHITE)); });
+      openDocument(Document::blank(_newW, _newH, WHITE));
     } else if(cancel) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
   }
@@ -994,6 +1231,7 @@ void App::drawDialogs() {
 
   ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, { 0.5f, 0.5f });
   if(ImGui::BeginPopupModal("error", nullptr, flags)) {
+    if(ImGui::IsWindowAppearing()) log::warn("error shown: " + _error);
     ImGui::PushStyleColor(ImGuiCol_Text, _theme.bad);
     ImGui::TextUnformatted(ICON_FA_CIRCLE_EXCLAMATION);
     ImGui::PopStyleColor();
@@ -1003,6 +1241,8 @@ void App::drawDialogs() {
       ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
   }
+
+  drawCrashNotice();
 
   ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, { 0.5f, 0.5f });
   std::string aboutTitle = std::string(ICON_DAVID_LOGO "  ") + tr("About") + "###about";
@@ -1045,11 +1285,27 @@ void App::drawDialogs() {
 void App::setDocument(std::unique_ptr<Document> doc) {
   if(_doc) commitTool();
   _doc = std::move(doc);
+  if(_tabs.empty()) {
+    DocTab first;
+    first.id = _nextTabId++;
+    _tabs.push_back(std::move(first));
+    _activeTab = 0;
+  }
+  DocTab& tab = _tabs[_activeTab];
+  if(_doc->path.empty() && !tab.untitled) tab.untitled = freeUntitledNumber();
+  tab.autosavedRevision = 0;
+  log::info("document " + std::to_string(_doc->width()) + "x" + std::to_string(_doc->height()) + ", " +
+            std::to_string(_doc->layers.size()) + " layers, " + std::to_string(_doc->frameCount()) + " frames");
   _nav.setImage(_doc->width(), _doc->height());
   _nav.fit();
+  _doc->history.setCap(size_t(_cfg.historyMb) << 20);
+  documentShown();
+}
+
+void App::documentShown() {
   _docSeen = ~0ull;
   _outlineSerial = 0;
-  _doc->history.setCap(size_t(_cfg.historyMb) << 20);
+  _outline.clear();
   _player.stop();
   _previewPlayer.stop();
   _selFrom = _selTo = _dragFrame = _tagEdit = -1;
@@ -1058,19 +1314,36 @@ void App::setDocument(std::unique_ptr<Document> doc) {
 }
 
 void App::openFile(const std::string& path) {
+  if(showOpenTab(path)) return;
   std::string err;
+  log::info("opening " + path);
+  uint64_t started = SDL_GetTicks();
   auto doc = loadImage(path, err);
-  if(!doc) { _error = err; _popup = "error"; return; }
+  if(!doc) {
+    log::error("open failed: " + err);
+    _error = err;
+    _popup = "error";
+    return;
+  }
+  log::info("opened in " + std::to_string(SDL_GetTicks() - started) + " ms");
   // A .david file carries its palette
   if(!doc->palette.empty()) _cfg.tools.palette.colors = doc->palette;
-  setDocument(std::move(doc));
+  openDocument(std::move(doc));
 }
 
 bool App::saveTo(const std::string& path) {
   commitTool();
   std::string err;
   _doc->palette = _cfg.tools.palette.colors;
-  if(!saveImage(*_doc, path, err)) { _error = err; _popup = "error"; return false; }
+  log::info("saving " + path + " (" + std::to_string(_doc->layers.size()) + " layers)");
+  uint64_t started = SDL_GetTicks();
+  if(!saveImage(*_doc, path, err)) {
+    log::error("save failed: " + err);
+    _error = err;
+    _popup = "error";
+    return false;
+  }
+  log::info("saved in " + std::to_string(SDL_GetTicks() - started) + " ms");
   _doc->path = path;
   _doc->history.markClean();
   _doc->onChanged();
@@ -1102,7 +1375,7 @@ void App::drawUnsavedDialog() {
     if(!ImGui::IsPopupOpen("###unsaved")) _pending = nullptr;
     return;
   }
-  std::string name = _doc->path.empty() ? tr("Untitled") : pathToUtf8(pathFromUtf8(_doc->path).filename());
+  std::string name = tabName(_activeTab);
   ImGui::Spacing();
   ImGui::Text("%s \"%s\"?", tr("Save the changes to"), name.c_str());
   ImGui::Spacing();
@@ -1195,10 +1468,6 @@ void App::confirmDiscard(std::function<void()> action, bool closing) {
   _popup = "###unsaved";
 }
 
-void App::requestQuit() {
-  commitTool();
-  confirmDiscard([this] { _running = false; }, true);
-}
 #pragma endregion
 
 }

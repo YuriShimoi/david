@@ -28,9 +28,10 @@ namespace png {
   // Writes the flattened image; RGB when every pixel is opaque, else RGBA
   bool save(const Document& doc, const std::string& path, std::string& error);
   // alpha: -1 = RGB when every pixel is opaque, 0 = RGB, 1 = RGBA
-  std::vector<uint8_t> encode(int w, int h, const RowSource& rowFn, int alpha = -1);
+  // level: zlib compression 0-9, -1 = libpng's default
+  std::vector<uint8_t> encode(int w, int h, const RowSource& rowFn, int alpha = -1, int level = -1);
   // One frame of the layer (-1 = its current frame)
-  std::vector<uint8_t> encodeLayer(const Layer& layer, int frame = -1);
+  std::vector<uint8_t> encodeLayer(const Layer& layer, int frame = -1, int level = -1);
   std::vector<uint8_t> encodeFlat(const Document& doc);
 }
 

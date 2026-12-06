@@ -22,10 +22,15 @@
 #include "ui/ThemeStore.h"
 #include "ui/tools/Tool.h"
 #include <SDL3/SDL.h>
+#include <atomic>
 #include <functional>
+#include <thread>
+#include <set>
 #include <memory>
 #include <string>
 #include <unordered_map>
+
+struct ImGuiDockNode;
 
 namespace david {
 
@@ -34,6 +39,8 @@ bool paramWidget(const EffectParam& p, ParamValues& v, float dpi, const std::fun
 class App : public ToolHost {
 public:
   bool init(int argc, char** argv);
+  // The start only handed its files to a David that was already running
+  bool handedOff() const { return _handedOff; }
   void run();
   void shutdown();
 
@@ -55,10 +62,12 @@ private:
   SDL_Window* _window = nullptr;
   SDL_GLContext _gl = nullptr;
   bool _running = true;
+  bool _handedOff = false;
   uint64_t _redrawUntil = 0;
   std::string _title;
   std::string _iniPath;
   bool _freshLayout = false, _focusLayers = false;
+  int _selectColorsFrames = 10;  // Colors is the open tab at start, also when Object shares its dock node
   std::string _shotPath;   // --shot <png>: save the window after a few frames and quit (dev checks)
   int _shotFrames = 0;
   std::string _selftestDir; // --selftest <dir>: scripted input through the real event path, report in <dir>
@@ -135,7 +144,7 @@ private:
   std::string _notice;
   int _settingsSeen = 0;
   uint64_t _reloadAt = 0;
-  int _round2 = 0, _round3 = 0, _round4 = 0, _round5 = 0, _round6 = 0, _round7 = 0, _round8 = 0, _round9 = 0, _round10 = 0, _round11 = 0;
+  int _round2 = 0, _round3 = 0, _round4 = 0, _round5 = 0, _round6 = 0, _round7 = 0, _round8 = 0, _round9 = 0, _round10 = 0, _round11 = 0, _round12 = 0, _round13 = 0, _round14 = 0;
   int _probeGray = 0;  // a screen value one self-test step compares with the next
   bool _selftestMods = false;  // the self-test turns the example mods on
   #pragma endregion
@@ -144,6 +153,43 @@ private:
   std::string _popup;
   std::function<void()> _pending, _afterSave;
   std::string _error;
+  std::string _crashedLog;  // the log of a last session that ended without a clean exit
+  int _glOutOfMemory = 0;
+  bool _crashNoticeShown = false;
+  std::string _crashTest;
+
+  #pragma region [ Autosave ]
+  // Every few minutes a changed document is copied and written to the recovery folder by a worker thread.
+  // After a crash the next start offers the copy back; it never loads by itself, so a bad file can't loop.
+  std::string recoveryFolder() const;
+  void findRecoveryOffer();
+  void tickAutosave();
+  // Waits for the worker; at a clean exit the copy is no longer needed
+  void finishAutosave(bool removeCopy);
+  std::string sessionFolder() const;
+  void removeRecovery(uint64_t tabId);
+  void restoreRecovery();
+  void discardRecovery();
+  std::thread _autosaveThread;
+  std::atomic<bool> _autosaveRunning = false;
+  std::atomic<bool> _recoveryWritten = false;  // the worker's last copy is on disk
+  uint64_t _autosaveTabId = 0;                  // the tab the worker copies
+  uint64_t _nextAutosaveAt = 0;
+  void startAutosave(int tabIndex);
+  uint64_t _autosaveTestMs = 0;  // dev flag --autosave-every-ms: a short interval for checks
+  std::string _recoveryAnswer;   // dev flag --recovery-answer restore|discard: answers the start question
+  std::string _recoveryStem;  // this session's folder of copies: <recovery folder><stem>/<tab id>.david and .json
+  struct RecoveryImage {
+    std::string copy;  // the autosave file
+    std::string path;  // the document's own file, empty when it was never saved
+    int layers = 0;
+  };
+  struct RecoveryOffer {
+    std::string stem;
+    std::vector<RecoveryImage> images;
+    std::string time;  // the newest copy's
+  } _offer;
+  #pragma endregion
   LayerProps _propsBefore;
   char _propsName[128] = {};
   #pragma endregion
@@ -177,17 +223,30 @@ private:
   std::vector<int> stripOrder(bool shownOnly) const;
   bool toolHidden(const Tool& t) const;
   void toolKey(ImGuiKey key);
+  static const int TOOL_NUMBERS = 10;  // keys 1 to 9, then 0
+  void numberedTool(int index);
   void textInput();
   void commitTool();
 
   void frame();
+  // The crash reports' picture of what the app is doing: the document, the layer, the tool
+  void updateCrashState();
+  // GL out-of-memory errors go to the log (the driver drops the texture instead of failing loudly)
+  void checkGlErrors();
+  void openLogFolder();
+  // Dev flag --crash-test <kind>: fails on purpose after the first frame, to check the crash reports
+  void runCrashTest();
   void saveShot(int fbW, int fbH);
   void writeShot(const std::string& path);
   void selftestStep(int frame);
   void drawMenu();
   void drawToolBar();
+  bool selectionToolActive();
   void drawStatusBar();
   void drawDialogs();
+  void selectColorsTab();
+  // Once, at the start after a session that ended without a clean exit: where its log is
+  void drawCrashNotice();
   struct SizeDialog {
     bool canvas = false, percent = false, keep = true, gamma = true;
     float pct = 100;
@@ -198,15 +257,18 @@ private:
   void drawUnsavedDialog();
   bool _pendingClosing = false;
   void drawSizeDialog();
+  bool ratioLink(ImVec2 widthField, ImVec2 heightField, bool& keep);
   void drawOverlays();
   void buildDefaultLayout(ImGuiID dock);
   bool beginPanel(int which, const char* icon, const char* name, const char* id, bool* open);
   void floatingPlace(int which);
-  void snapFloating(int which);
+  void snapFloating(int which, const char* id);
+  void keepFloatingRect(int which);
   void calibrateIcons();
   void commandButton(const char* id);
   void setFloating(bool on);
   void drawToolStrip();
+  void toolNumber(const char* number, bool current);
   void drawHistoryWindow();
   void drawLayersWindow();
   void drawColorsWindow();
@@ -347,7 +409,44 @@ private:
   void selectionOp(const char* what);
   void layerOp(const char* what);
 
+  // Replaces the active tab's image (self-tests, and the blank start image)
   void setDocument(std::unique_ptr<Document> doc);
+  // Resets what was shown for the last image (selection outline, playback, frame picks)
+  void documentShown();
+
+  #pragma region [ Tabs ]
+  // An open image. The active one's document and view live in _doc and _nav, so the rest of the app needs no
+  // tab; the others wait here until they are picked.
+  struct DocTab {
+    uint64_t id = 0;
+    std::unique_ptr<Document> doc;  // empty for the active tab
+    CanvasNav nav;
+    int untitled = 0;               // the N of Untitled-N, for an image that was never saved
+    uint64_t autosavedRevision = 0;
+    bool recoveryWritten = false;   // its autosave copy is on disk
+  };
+  std::vector<DocTab> _tabs;
+  int _activeTab = 0;
+  uint64_t _nextTabId = 1;
+  uint64_t _selectTabId = 0;          // a tab picked by code: the tab strip shows it on the next frame
+  std::set<uint64_t> _quitAnswered;   // changed images already asked about while quitting
+  float _tabBarHeight = 0;
+  int tabIndex(uint64_t id) const;
+  Document& tabDoc(int index);
+  std::string tabName(int index);
+  int freeUntitledNumber();
+  void parkActive();
+  void unparkTab(int index);
+  // A new image in its own tab
+  void openDocument(std::unique_ptr<Document> doc);
+  bool showOpenTab(const std::string& path);
+  void activateTab(int index);
+  void stepTab(int step);
+  void closeTab(uint64_t id);
+  void removeTab(uint64_t id);
+  void quitNext();
+  void drawTabBar(ImGuiDockNode* central);
+  #pragma endregion
   void openFile(const std::string& path);
   bool saveTo(const std::string& path);
   void save();

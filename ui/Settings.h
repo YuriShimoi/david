@@ -36,11 +36,14 @@ struct Settings {
   int vectorRaster = 0;         // a raster edit on a vector layer: 0 ask, 1 rasterize it, 2 paint on a new layer
   bool wheelZooms = false;  // wheel zooms and Ctrl+wheel scrolls, instead of the Paint.NET way round
   bool floatingWindows = false;  // Paint.NET-style floating tool windows instead of docked ones
+  bool selectKeyCycles = true;   // pressing S on a selection tool moves to the next selection shape or tool
+  bool toolNumbers = true;       // keys 1 to 0 pick the tool strip's first ten tools, numbered on their buttons
   bool colorSquare = false;      // classic square picker instead of the hue wheel
   bool colorAdvanced = false;    // RGB/HSV bands and hex under the picker
   std::string language = "en";
   std::map<std::string, std::vector<float>> floatRects;  // panel id -> x, y, w, h of the floating window
   int historyMb = 512;
+  int autosaveMinutes = 3;  // 0 = off; the copy that is offered back after a crash
   int newW = 800, newH = 600;
   bool showTools = true, showHistory = true, showLayers = true, showColors = true, showProbe = false;
   bool showTilePreview = false, showPalette = false;  // pixel-art windows, hidden by default

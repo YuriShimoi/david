@@ -15,6 +15,20 @@ std::unique_ptr<Document> Document::blank(int width, int height, uint32_t fill) 
   return doc;
 }
 
+std::unique_ptr<Document> Document::copyForSave() const {
+  auto copy = std::make_unique<Document>(_width, _height);
+  for(auto& layer : layers) copy->layers.push_back(layer->clone(true));
+  copy->activeLayer = activeLayer;
+  copy->path = path;
+  copy->dpi = dpi;
+  copy->palette = palette;
+  copy->frames = frames;
+  copy->activeFrame = activeFrame;
+  copy->fps = fps;
+  copy->tags = tags;
+  return copy;
+}
+
 Layer* Document::findLayer(uint64_t id) const {
   for(auto& l : layers) if(l->id() == id) return l.get();
   return nullptr;

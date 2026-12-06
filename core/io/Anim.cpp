@@ -77,7 +77,7 @@ std::unique_ptr<Document> documentFromFrames(int w, int h, const std::vector<Ani
 #pragma region [ GIF ]
 namespace gif {
 namespace {
-// GIF-flavored LZW: variable code size up to 12 bits, LSB first (from Daedalus shared/gif.js, F-222)
+// GIF-flavored LZW: variable code size up to 12 bits, LSB first
 std::vector<uint8_t> lzw(const std::vector<uint8_t>& px, int min) {
   int clear = 1 << min, eoi = clear + 1, size = min + 1, next = eoi + 1, nbits = 0;
   uint32_t buf = 0;

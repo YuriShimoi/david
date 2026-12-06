@@ -45,6 +45,8 @@ public:
 
   Document(int width, int height);
   static std::unique_ptr<Document> blank(int width, int height, uint32_t fill);
+  // A deep copy of what a file holds (layers, frames, tags, palette), without history or selection
+  std::unique_ptr<Document> copyForSave() const;
 
   int width() const { return _width; }
   int height() const { return _height; }

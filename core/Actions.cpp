@@ -52,7 +52,9 @@ size_t LayerInsert::bytes() const { return sizeof(*this) + (layer ? layer->alloc
 void LayerInsert::apply(Document& doc, bool removing) {
   if(removing) {
     doc.layers.erase(doc.layers.begin() + index);
-    doc.activeLayer = std::clamp(index - 1, 0, int(doc.layers.size()) - 1);
+    // A merge removes both layers before it puts the merged one back, so the list can be empty for a moment
+    int last = std::max(0, int(doc.layers.size()) - 1);
+    doc.activeLayer = std::clamp(index - 1, 0, last);
   } else {
     // A layer made for a one-frame image joins an animation with its image on the active frame
     if(layer->frames() != doc.frameCount()) doc.adopt(*layer);

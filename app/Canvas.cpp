@@ -1,4 +1,5 @@
 #include "app/App.h"
+#include "platform/Log.h"
 #include "core/Vector.h"
 #include "core/Layer.h"
 #include "core/Stroke.h"
@@ -197,6 +198,8 @@ void App::selectTool(int index) {
   commitTool();
   _previousTool = _tool;
   _tool = index;
+  log::info(std::string("tool ") + _tools[index]->name);
+  updateCrashState();
   // The Node tool works on a vector layer: the nearest one above the active layer, else the topmost below
   // it, else a new one
   if(_tools[index]->id == ETool::Node && _cfg.betaVector && _doc->active().kind != ELayerKind::Vector) {
@@ -221,8 +224,17 @@ void App::toolKey(ImGuiKey key) {
   for(int i = 0; i < int(_tools.size()); i++) if(_tools[i]->key == key && !(_tools[i]->id == ETool::Node && !_cfg.betaVector)) group.push_back(i);
   if(group.empty()) return;
   auto it = std::find(group.begin(), group.end(), _tool);
+  bool stays = key == ImGuiKey_S && !_cfg.selectKeyCycles;
+  if(it != group.end() && stays) return;
   if(it != group.end() && tool().cycle(*this)) return;
   selectTool(it == group.end() ? group[0] : group[(it - group.begin() + 1) % group.size()]);
+}
+
+// The tool at that spot of the tool strip (counting only the tools it shows), for keys 1 to 0
+void App::numberedTool(int index) {
+  std::vector<int> order = stripOrder(true);
+  if(index >= int(order.size())) return;
+  selectTool(order[index]);
 }
 
 void App::commitTool() {
@@ -241,7 +253,7 @@ void App::drawOverlays() {
   dl->PushClipRect(clipMin, clipMax, true);
 
   // Marching ants from the selection's pixel-edge outline, rebuilt only when the selection changes
-  if(_doc->hasSelection()) {
+  if(_doc->hasSelection() && !tool().hidesSelection()) {
     if(_outlineSerial != _doc->selection->serial()) {
       _outline = maskOutline(*_doc->selection);
       _outlineSerial = _doc->selection->serial();
@@ -256,7 +268,7 @@ void App::drawOverlays() {
       if(std::max(a.x, b.x) < clipMin.x || std::min(a.x, b.x) > clipMax.x || std::max(a.y, b.y) < clipMin.y || std::min(a.y, b.y) > clipMax.y) continue;
       antsLine(dl, a, b, phase, _dpi);
     }
-  } else if(!_outline.empty()) {
+  } else if(!_doc->hasSelection() && !_outline.empty()) {
     _outline.clear();
     _outlineSerial = 0;
   }
