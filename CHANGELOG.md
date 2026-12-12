@@ -3,6 +3,24 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.5.0] - 2026-12-11
+
+### Added
+- Timelapse: File > Record Timelapse... records every step of the open image, undo and redo included, to a file kept while it runs. Options: record every N steps, and keep the whole canvas or follow your view (zoom and pan) at the canvas size. "Recording" shows in the accent color in the middle of the status bar.
+- Picking the option again pauses the timelapse. The Timelapse window then saves it as many times and in as many formats as you like, continues it, or closes it and deletes the recording (with a question when it was never saved). Closing its image or David opens this window first.
+- Timelapse formats: animated WebP and APNG (lossless), GIF (256 colors) and MP4 video (H.264, Windows only). Settings for frame time, how long the last frame holds, and a scale that keeps the ratio, with the resampling of Image > Resize and the resulting size. The window shows the animation's length, and the status bar shows the time left while it saves.
+- Theme shape setting "Button height" (`buttonPadding` in theme files): the space above and below the label of text buttons.
+
+### Changed
+- Pasting back into the image it was copied from puts the pixels where they were copied. When that spot is out of view, they move just enough to be seen, never past the canvas.
+- With Replace on, pasted and moved pixels replace the ones below, transparent ones too.
+- Dropdowns are one field with a chevron, instead of a box in the background color with a triangle.
+- Theme colors and shape settings show readable, translated names in Settings; the name used in theme files is in their tooltip.
+
+### Fixed
+- Pixel perfect pencil: a corner drawn over twice could be erased, and with symmetry or tiling it could erase pixels the stroke had drawn.
+- The Layers window was one line taller than its space, so it always had a scrollbar and the mouse wheel moved the top layer under the tabs.
+
 ## [1.4.0] - 2026-12-06
 
 ### Added

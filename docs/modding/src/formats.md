@@ -23,7 +23,7 @@ A theme is one JSON file in the `themes` folder (built in) or your config folder
 {
   "name": "Dev",
   "colors": { "bg": "#1A1A1A", "surface": "#212121", "accent": "#8BE9FD", "...": "..." },
-  "shape": { "radius": 4, "borderWidth": 0, "spacing": 6, "fontSize": 15, "font": "" }
+  "shape": { "radius": 4, "borderWidth": 0, "spacing": 6, "buttonPadding": 3.6, "fontSize": 15, "font": "" }
 }
 ```
 
@@ -37,7 +37,7 @@ A theme is one JSON file in the `themes` folder (built in) or your config folder
 | `canvasBg`, `checkerA`, `checkerB` | Around the image, and the transparency checkerboard |
 | `selectionAnts`, `nub` | Marching ants and on-canvas handles |
 | `grid` | The grid lines (View > Pixel Art > Grid); a theme without it uses the accent, faint |
-| `radius`, `borderWidth`, `spacing`, `fontSize`, `font` | Corner radius, border width, item spacing, UI font size and font file |
+| `radius`, `borderWidth`, `spacing`, `buttonPadding`, `fontSize`, `font` | Corner radius, border width, item spacing, space above and below the label of text buttons (their height; icon buttons, fields and menus keep theirs), UI font size and font file |
 
 ## The .david file
 

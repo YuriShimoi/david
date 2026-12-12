@@ -231,7 +231,7 @@ void App::drawToolBar() {
     ImGui::SameLine();
     ui::iconToggle(ICON_PH_CHECKERBOARD, ICON_PH_CHECKERBOARD, _cfg.tools.pixelPerfect, tr("Pixel perfect (1-px lines without doubled corners)"));
     ImGui::SameLine();
-    ui::iconToggle(ICON_TB_REPLACE, ICON_TB_REPLACE, _cfg.tools.replaceAlpha, tr("Replace: the pencil and brushes put the color's alpha in place of the pixel's, instead of blending over it"));
+    ui::iconToggle(ICON_TB_REPLACE, ICON_TB_REPLACE, _cfg.tools.replaceAlpha, tr("Replace: the pencil and brushes put the color's alpha in place of the pixel's, and pasted or moved pixels replace the ones below (transparent ones too), instead of blending over them"));
     pixelArtBar();
   }
   ImGui::End();
@@ -446,7 +446,6 @@ void App::drawLayersWindow() {
     ui::iconToggle("##layeronion", ICON_TB_GHOST_2, _cfg.anim.layerOnion, tip.c_str());
     if(ImGui::IsItemClicked(ImGuiMouseButton_Right)) ImGui::OpenPopup("##layeronionopts");
     if(ImGui::BeginPopup("##layeronionopts")) { layerOnionOptions(); ImGui::EndPopup(); }
-    ImGui::NewLine();
   }
   ImGui::End();
 }

@@ -448,6 +448,9 @@ public:
   }
 
   void options(ToolHost& h) override {
+    // The Replace toggle changed while pixels float: they land the new way
+    bool replaceChanged = _replace != h.settings().replaceAlpha;
+    if(_session && _pixels && replaceChanged) apply(h);
     // The angle, typed or nudged; ±90° buttons for quarter turns
     float deg = float(_xf.angle * 180 / 3.14159265358979);
     if(!_session) deg = 0;
@@ -482,6 +485,7 @@ public:
 private:
   bool _pixels;
   bool _session = false, _dragging = false, _hadSelection = false, _copy = false;
+  bool _replace = false;  // the Replace toggle as the floating pixels were last stamped
   std::unique_ptr<Mask> _base, _selBefore;  // _selBefore: the selection before a paste
   IRect _bounds;
   Lifted _lifted;
@@ -594,7 +598,8 @@ private:
       Layer* layer = doc.findLayer(_layerId);
       if(!layer) return;
       _rec->restore();
-      stampLifted(*layer, *_rec, *_base, _lifted, _xf, _copy);
+      _replace = h.settings().replaceAlpha;
+      stampLifted(*layer, *_rec, *_base, _lifted, _xf, _copy, _replace);
     }
     if(_hadSelection) doc.selection = transformMask(*_base, _xf);
     doc.onChanged();

@@ -76,6 +76,77 @@ bool band(const char* id, float& value, float min, float max, float step, float 
   return changed;
 }
 
+static float s_buttonPadding = -1;  // unset: the style's frame padding
+
+void setButtonPadding(float pixels) {
+  s_buttonPadding = pixels;
+}
+
+bool button(const char* label, ImVec2 size) {
+  if(s_buttonPadding < 0) return ImGui::Button(label, size);
+  ImVec2 padding = { ImGui::GetStyle().FramePadding.x, s_buttonPadding };
+  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, padding);
+  bool pressed = ImGui::Button(label, size);
+  ImGui::PopStyleVar();
+  return pressed;
+}
+
+bool beginCombo(const char* label, const char* preview, ImGuiComboFlags flags) {
+  const ImGuiStyle& style = ImGui::GetStyle();
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  ImVec2 min = ImGui::GetCursorScreenPos();
+  float width = ImGui::CalcItemWidth();
+  float height = ImGui::GetFrameHeight();
+  bool open = ImGui::BeginCombo(label, "", flags | ImGuiComboFlags_NoArrowButton);
+  bool hot = open || ImGui::IsItemHovered();
+  ImVec2 max = { min.x + width, min.y + height };
+
+  // The chosen item, clipped before the chevron
+  float chevronW = height;
+  ImVec2 textMin = { min.x + style.FramePadding.x, min.y + style.FramePadding.y };
+  ImVec2 clipMax = { max.x - chevronW, max.y };
+  ImU32 textColor = ImGui::GetColorU32(ImGuiCol_Text);
+  dl->PushClipRect(min, clipMax, true);
+  dl->AddText(textMin, textColor, preview);
+  dl->PopClipRect();
+
+  // A chevron: two strokes meeting at the bottom, muted until hovered or open
+  float halfW = std::round(height * 0.17f);
+  float halfH = std::round(halfW * 0.55f);
+  // On a pixel center, so both arms cover the same pixels
+  ImVec2 center = { std::floor(max.x - chevronW / 2) + 0.5f, std::floor((min.y + max.y) / 2) + 0.5f };
+  ImVec2 left = { center.x - halfW, center.y - halfH };
+  ImVec2 tip = { center.x, center.y + halfH };
+  ImVec2 right = { center.x + halfW, center.y - halfH };
+  ImU32 chevronColor = ImGui::GetColorU32(hot ? ImGuiCol_Text : ImGuiCol_TextDisabled);
+  float thick = std::max(1.f, height * 0.07f);
+  // Each arm drawn from the tip out, with round ends, so neither end looks cut off
+  dl->AddLine(tip, left, chevronColor, thick);
+  dl->AddLine(tip, right, chevronColor, thick);
+  float cap = thick / 2;
+  dl->AddCircleFilled(left, cap, chevronColor, 8);
+  dl->AddCircleFilled(tip, cap, chevronColor, 8);
+  dl->AddCircleFilled(right, cap, chevronColor, 8);
+  return open;
+}
+
+bool combo(const char* label, int* current, const char* const items[], int count) {
+  bool valid = *current >= 0 && *current < count;
+  const char* preview = valid ? items[*current] : "";
+  if(!beginCombo(label, preview)) return false;
+  bool changed = false;
+  for(int i = 0; i < count; i++) {
+    bool selected = i == *current;
+    if(ImGui::Selectable(items[i], selected)) {
+      *current = i;
+      changed = true;
+    }
+    if(selected) ImGui::SetItemDefaultFocus();
+  }
+  ImGui::EndCombo();
+  return changed;
+}
+
 bool dialogButton(const char* label, bool primary, float width) {
   ImVec4 base = primary ? s_accent : ImGui::GetStyleColorVec4(ImGuiCol_Border);
   ImVec4 hover = primary ? s_accentHover : ImGui::GetStyleColorVec4(ImGuiCol_ButtonHovered);
@@ -84,7 +155,7 @@ bool dialogButton(const char* label, bool primary, float width) {
   ImGui::PushStyleColor(ImGuiCol_ButtonHovered, hover);
   ImGui::PushStyleColor(ImGuiCol_ButtonActive, hover);
   if(primary) ImGui::PushStyleColor(ImGuiCol_Text, s_onAccent);
-  bool r = ImGui::Button(label, { width, 0 });
+  bool r = button(label, { width, 0 });
   ImGui::PopStyleColor(primary ? 4 : 3);
   return r;
 }

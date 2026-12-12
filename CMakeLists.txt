@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(david VERSION 1.4.0 LANGUAGES C CXX)
+project(david VERSION 1.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -52,6 +52,10 @@ target_include_directories(david_core PUBLIC ${CMAKE_SOURCE_DIR})
 target_include_directories(david_core PRIVATE ${Stb_INCLUDE_DIR})
 target_link_libraries(david_core PUBLIC PNG::PNG ZLIB::ZLIB WebP::webp WebP::webpdecoder WebP::webpdemux WebP::libwebpmux glm::glm nlohmann_json::nlohmann_json Freetype::Freetype harfbuzz::harfbuzz pugixml::pugixml Clipper2::Clipper2 ${THORVG_LIB})
 target_include_directories(david_core PUBLIC ${THORVG_INCLUDE})
+if(WIN32)
+  # MP4 export through Media Foundation
+  target_link_libraries(david_core PUBLIC mfplat mfreadwrite mfuuid ole32)
+endif()
 #endregion
 
 #region [ render ]

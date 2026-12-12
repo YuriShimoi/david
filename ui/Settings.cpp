@@ -1,4 +1,5 @@
 #include "ui/Settings.h"
+#include "core/Resize.h"
 #include "core/io/Png.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -39,6 +40,15 @@ static json toJson(const Settings& s) {
   j["palette"] = pal;
   j["canvas"] = { { "checkerSize", s.checkerSize }, { "gridZoom", s.gridZoom }, { "wheelZooms", s.wheelZooms }, { "historyMb", s.historyMb } };
   j["autosave"] = { { "minutes", s.autosaveMinutes } };
+  j["timelapse"] = {
+    { "every", s.timelapseEvery },
+    { "canvas", s.timelapseCanvas },
+    { "format", s.timelapseFormat },
+    { "frameMs", s.timelapseFrameMs },
+    { "holdMs", s.timelapseHoldMs },
+    { "scale", s.timelapseScale },
+    { "resample", s.timelapseResample },
+  };
   j["language"] = s.language;
   j["floatingWindows"] = s.floatingWindows;
   j["toolNumbers"] = s.toolNumbers;
@@ -134,6 +144,21 @@ bool Settings::load(const std::string& path, std::string& error) {
   if(auto a = j.find("autosave"); a != j.end() && a->is_object()) {
     read(*a, "minutes", autosaveMinutes);
     autosaveMinutes = std::clamp(autosaveMinutes, 0, 60);
+  }
+  if(auto tl = j.find("timelapse"); tl != j.end() && tl->is_object()) {
+    read(*tl, "every", timelapseEvery);
+    read(*tl, "canvas", timelapseCanvas);
+    read(*tl, "format", timelapseFormat);
+    read(*tl, "frameMs", timelapseFrameMs);
+    read(*tl, "holdMs", timelapseHoldMs);
+    read(*tl, "scale", timelapseScale);
+    read(*tl, "resample", timelapseResample);
+    timelapseEvery = std::clamp(timelapseEvery, 1, 1000);
+    timelapseFormat = std::clamp(timelapseFormat, 0, 3);
+    timelapseFrameMs = std::clamp(timelapseFrameMs, 10, 10000);
+    timelapseHoldMs = std::clamp(timelapseHoldMs, 0, 60000);
+    timelapseScale = std::clamp(timelapseScale, 1, 1000);
+    timelapseResample = std::clamp(timelapseResample, 0, int(EResample::COUNT) - 1);
   }
   if(auto n = j.find("newImage"); n != j.end() && n->is_object()) { read(*n, "width", newW); read(*n, "height", newH); }
   if(auto w = j.find("windows"); w != j.end() && w->is_object()) {

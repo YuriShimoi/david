@@ -382,12 +382,12 @@ void App::drawObjectWindow() {
           rowStart(N_("Position"));
           int align = int(st.align);
           const char* aligns[] = { tr("Center"), tr("Inside"), tr("Outside") };
-          if(ImGui::Combo("##align", &align, aligns, 3)) edit([&](VecObject& o) { o.stroke.align = EStrokeAlign(align); });
+          if(ui::combo("##align", &align, aligns, 3)) edit([&](VecObject& o) { o.stroke.align = EStrokeAlign(align); });
           rowStart(N_("Dash"));
           int dash = 0;
           for(int i = 0; i < 3; i++) if(st.dash == DASHES[i]) dash = i;
           const char* dashes[] = { tr("Solid"), tr("Dashed"), tr("Dotted") };
-          if(ImGui::Combo("##dash", &dash, dashes, 3)) edit([&](VecObject& o) { o.stroke.dash = DASHES[dash]; });
+          if(ui::combo("##dash", &dash, dashes, 3)) edit([&](VecObject& o) { o.stroke.dash = DASHES[dash]; });
           ImGui::EndDisabled();
           ImGui::EndTable();
         }

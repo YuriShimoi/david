@@ -166,7 +166,7 @@ void App::drawTagPopup() {
   const char* dirs[] = { tr("Forward"), tr("Reverse"), tr("Ping-pong") };
   int dir = int(t.direction);
   ImGui::SetNextItemWidth(160 * _dpi);
-  if(ImGui::Combo(tr("Direction"), &dir, dirs, 3)) { t.direction = ETagDirection(dir); changed = true; }
+  if(ui::combo(tr("Direction"), &dir, dirs, 3)) { t.direction = ETagDirection(dir); changed = true; }
   float col[3] = { (t.color & 0xFF) / 255.f, ((t.color >> 8) & 0xFF) / 255.f, ((t.color >> 16) & 0xFF) / 255.f };
   if(ImGui::ColorEdit3(tr("Color"), col, ImGuiColorEditFlags_NoInputs)) {
     t.color = 0xFF000000u | uint32_t(col[0] * 255 + 0.5f) | uint32_t(col[1] * 255 + 0.5f) << 8 | uint32_t(col[2] * 255 + 0.5f) << 16;
@@ -174,7 +174,7 @@ void App::drawTagPopup() {
   }
   if(changed) setTags(doc, tags, N_("Edit Tag"), ICON_TB_TAG);
   ImGui::Separator();
-  if(ImGui::Button(tr("Delete Tag"))) {
+  if(ui::button(tr("Delete Tag"))) {
     tags.erase(tags.begin() + _tagEdit);
     setTags(doc, tags, N_("Delete Tag"), ICON_TB_TAG);
     ImGui::CloseCurrentPopup();
@@ -396,7 +396,7 @@ void App::drawAnimPreview() {
     const char* zooms[] = { tr("Fit"), "1×", "2×", "4×", "8×" };
     int zi = _cfg.anim.previewZoom == 0 ? 0 : _cfg.anim.previewZoom == 1 ? 1 : _cfg.anim.previewZoom == 2 ? 2 : _cfg.anim.previewZoom == 4 ? 3 : 4;
     ImGui::SetNextItemWidth(64 * _dpi);
-    if(ImGui::Combo("##zoom", &zi, zooms, 5)) _cfg.anim.previewZoom = zi == 0 ? 0 : 1 << (zi - 1);
+    if(ui::combo("##zoom", &zi, zooms, 5)) _cfg.anim.previewZoom = zi == 0 ? 0 : 1 << (zi - 1);
     int f = _previewPaused || doc.frameCount() < 2 || !_previewPlayer.playing() ? doc.activeFrame : _previewPlayer.current();
     f = std::clamp(f, 0, doc.frameCount() - 1);
     ImGui::SameLine();
@@ -440,12 +440,12 @@ void App::drawAnimDialogs() {
     pushFieldColors();
     const char* formats[] = { "GIF", "APNG", "WebP", tr("Sprite sheet (PNG)"), tr("PNG sequence") };
     ImGui::SetNextItemWidth(w);
-    ImGui::Combo(tr("Format"), &e.format, formats, 5);
+    ui::combo(tr("Format"), &e.format, formats, 5);
     std::vector<std::string> tagNames = { tr("All frames") };
     for(auto& t : doc.tags) tagNames.push_back(t.name);
     if(e.tag >= int(doc.tags.size())) e.tag = -1;
     ImGui::SetNextItemWidth(w);
-    if(ImGui::BeginCombo(tr("Frames"), tagNames[e.tag + 1].c_str())) {
+    if(ui::beginCombo(tr("Frames"), tagNames[e.tag + 1].c_str())) {
       for(int i = -1; i < int(doc.tags.size()); i++) if(ImGui::Selectable(tagNames[i + 1].c_str(), e.tag == i)) e.tag = i;
       ImGui::EndCombo();
     }

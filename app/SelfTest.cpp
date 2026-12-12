@@ -893,6 +893,105 @@ void App::selftestStep(int frame) {
       e.type = SDL_EVENT_KEY_UP; e.key.down = false;
       SDL_PushEvent(&e);
     };
+    // A transparent pixel pasted into another image: blended over without Replace, taking the place of the
+    // pixel below with it
+    auto checkPasteReplace = [&]() {
+      setDocument(Document::blank(20, 20, WHITE));
+      _doc->active().set(1, 1, 0);
+      auto corner = std::make_unique<Mask>(20, 20);
+      for(int y = 0; y < 4; y++) corner->fillSpan(y, 0, 3, 255);
+      _doc->selection = std::move(corner);
+      _commands.run("edit.copy");
+      bool replaceBefore = _cfg.tools.replaceAlpha;
+      _cfg.tools.replaceAlpha = false;
+      setDocument(Document::blank(20, 20, RED));
+      _nav.centerOn(10, 10);
+      _commands.run("edit.paste");
+      tool().commit(*this);
+      bool blended = imgPx(1, 1) == RED && imgPx(0, 0) == WHITE;
+      _cfg.tools.replaceAlpha = true;
+      setDocument(Document::blank(20, 20, RED));
+      _nav.centerOn(10, 10);
+      _commands.run("edit.paste");
+      tool().commit(*this);
+      bool replaced = imgPx(1, 1) == 0 && imgPx(0, 0) == WHITE && imgPx(5, 5) == RED;
+      _cfg.tools.replaceAlpha = replaceBefore;
+      check("Replace: a pasted transparent pixel takes the place of the one below", blended && replaced);
+    };
+    // Copied from a spot that is off screen after zooming in: the paste moves into the view
+    auto checkPasteIntoView = [&]() {
+      setDocument(Document::blank(400, 400, WHITE));
+      auto block = std::make_unique<Mask>(400, 400);
+      for(int y = 300; y < 310; y++) {
+        block->fillSpan(y, 300, 309, 255);
+        for(int x = 300; x < 310; x++) _doc->active().set(x, y, RED);
+      }
+      _doc->selection = std::move(block);
+      _commands.run("edit.copy");
+      _commands.run("edit.deselect");
+      const double CLOSE_ZOOM = 16;
+      _nav.zoomAt(CLOSE_ZOOM, _nav.view.vpX, _nav.view.vpY);
+      _nav.centerOn(40, 40);
+      _commands.run("edit.paste");
+      tool().commit(*this);
+      int left = int(std::ceil(_nav.view.originX));
+      int right = int(std::floor(_nav.view.originX + _nav.view.vpW / _nav.view.zoom));
+      int top = int(std::ceil(_nav.view.originY));
+      int bottom = int(std::floor(_nav.view.originY + _nav.view.vpH / _nav.view.zoom));
+      int redInView = 0;
+      for(int y = top; y < bottom; y++)
+        for(int x = left; x < right; x++) if(imgPx(x, y) == RED) redInView++;
+      bool sourceOffScreen = right <= 300 || bottom <= 300;
+      check("a paste whose copied spot is off screen moves into the view", sourceOffScreen && redInView == 100);
+    };
+    // Timelapse: the image at the start, after a step and after its undo, saved as an animated WebP
+    auto checkTimelapse = [&]() {
+      setDocument(Document::blank(30, 20, WHITE));
+      _doc->active().set(3, 4, RED);
+      _nav.actualSize();
+      _cfg.timelapseEvery = 1;
+      _cfg.timelapseCanvas = true;
+      startTimelapse();
+      bool started = recordingTimelapse();
+      int steps = _doc->history.count();
+      _commands.run("effect.invert");
+      bool stepped = _doc->history.count() == steps + 1;
+      tickTimelapse();
+      _commands.run("edit.undo");
+      tickTimelapse();
+      pauseTimelapse();
+      // A step while paused isn't recorded; resuming records the image as it is then, as one step
+      _commands.run("effect.invert");
+      tickTimelapse();
+      bool pausedSkips = timelapsePaused() && timelapseFrames() == 3;
+      resumeTimelapse();
+      bool resumed = recordingTimelapse();
+      pauseTimelapse();
+      resumed = resumed && timelapseFrames() == 4;
+      std::string out = _selftestDir + "/timelapse.webp";
+      timelapse::ExportOptions options;
+      std::atomic<float> progress = 0;
+      std::string err;
+      bool saved = timelapse::exportFile(_timelapse.recording, out, options, progress, err);
+      std::vector<uint8_t> bytes;
+      readWholeFile(out, bytes);
+      auto anim = webpanim::load(bytes, err);
+      bool fourFrames = anim && anim->frames.size() == 4 && anim->width() == 30;
+      bool frames = false;
+      if(fourFrames) {
+        auto first = flattenPixels(*anim, 0);
+        auto inverted = flattenPixels(*anim, 1);
+        auto undone = flattenPixels(*anim, 2);
+        auto afterResume = flattenPixels(*anim, 3);
+        uint32_t redInverted = RED ^ 0x00FFFFFFu;
+        frames = first[4 * 30 + 3] == RED && inverted[4 * 30 + 3] == redInverted && undone == first && afterResume == inverted;
+      }
+      std::string recording = _timelapse.recording;
+      closeTimelapse();
+      bool removed = !std::filesystem::exists(pathFromUtf8(recording)) && !timelapseOpen();
+      check("timelapse records a step and its undo into an animated WebP", started && stepped && saved && frames && removed);
+      check("a paused timelapse skips steps and resumes with the image as it is", pausedSkips && resumed);
+    };
     switch(f) {
       case 1: {
         setDocument(Document::blank(100, 80, WHITE));
@@ -908,11 +1007,16 @@ void App::selftestStep(int frame) {
         _commands.run("edit.paste");
         check("Paste floats the pixels on Move Selected Pixels", tool().id == ETool::MovePixels && tool().busy());
         tool().commit(*this);
-        check("the paste lands at the visible top-left as one step", imgPx(0, 0) == RED && imgPx(9, 9) == RED && imgPx(10, 10) == RED && imgPx(25, 25) == WHITE
-              && _doc->history.count() == steps + 1 && _doc->history.at(_doc->history.count() - 1).name == "Paste");
+        bool oneStep = _doc->history.count() == steps + 1;
+        bool namedPaste = _doc->history.at(_doc->history.count() - 1).name == "Paste";
+        bool atSource = imgPx(10, 10) == RED && imgPx(19, 19) == RED && imgPx(0, 0) == WHITE && imgPx(25, 25) == WHITE;
+        check("a paste into the image it was copied from lands where it was copied, as one step",
+              atSource && oneStep && namedPaste);
         _commands.run("edit.pasteLayer");
         tool().commit(*this);
-        check("Paste into New Layer adds a layer", _doc->layers.size() == 2 && _doc->active().get(5, 5) == RED);
+        bool newLayer = _doc->layers.size() == 2;
+        bool newLayerAtSource = _doc->active().get(15, 15) == RED && _doc->active().get(5, 5) == 0;
+        check("Paste into New Layer adds a layer, at the copied spot", newLayer && newLayerAtSource);
         // Larger than the canvas: the question comes first, then the canvas grows to fit
         setDocument(Document::blank(5, 5, WHITE));
         _commands.run("edit.paste");
@@ -921,6 +1025,9 @@ void App::selftestStep(int frame) {
         placePaste(true);
         tool().commit(*this);
         check("Expand canvas grows it to the pasted size", _doc->width() == 10 && _doc->height() == 10 && imgPx(9, 9) == RED);
+        checkPasteReplace();
+        checkPasteIntoView();
+        checkTimelapse();
         break;
       }
       case 2: {
@@ -951,6 +1058,26 @@ void App::selftestStep(int frame) {
         int l = int(imgPx(10, 60) & 0xFF), r = int(imgPx(89, 60) & 0xFF);
         check("Gradient follows symmetry", std::abs(l - r) <= 2 && l < 100);
         _cfg.tools.symmetry = 0;
+        // The Timelapse window, paused, for a look
+        startTimelapse();
+        _commands.run("effect.invert");
+        tickTimelapse();
+        pauseTimelapse();
+        _popup = "###tlpanel";
+        break;
+      }
+      case 9: {
+        writeShot(_selftestDir + "/p8-timelapse-window.png");
+        _timelapse.confirmClose = true;
+        break;
+      }
+      case 12: {
+        writeShot(_selftestDir + "/p8-timelapse-confirm.png");
+        closeTimelapse();
+        break;
+      }
+      case 14: {
+        check("closing the timelapse from its window ends it", !timelapseOpen());
         _round8 = 0;
         _round9 = frame;
         break;
@@ -1469,10 +1596,23 @@ void App::selftestStep(int frame) {
         push(SDL_EVENT_MOUSE_MOTION, a.x, a.y, 0);
         push(SDL_EVENT_MOUSE_MOTION, c.x, c.y, 0);
         push(SDL_EVENT_MOUSE_BUTTON_UP, c.x, c.y, SDL_BUTTON_LEFT);
+        // A pixel that is the corner of an L twice: taken back the first time, kept on the second pass
+        ImVec2 start = at(30, 70);
+        ImVec2 twice = at(31, 70);
+        ImVec2 below = at(31, 71);
+        ImVec2 after = at(32, 70);
+        push(SDL_EVENT_MOUSE_MOTION, start.x, start.y, 0);
+        push(SDL_EVENT_MOUSE_BUTTON_DOWN, start.x, start.y, SDL_BUTTON_LEFT);
+        push(SDL_EVENT_MOUSE_MOTION, twice.x, twice.y, 0);
+        push(SDL_EVENT_MOUSE_MOTION, below.x, below.y, 0);
+        push(SDL_EVENT_MOUSE_MOTION, twice.x, twice.y, 0);
+        push(SDL_EVENT_MOUSE_MOTION, after.x, after.y, 0);
+        push(SDL_EVENT_MOUSE_BUTTON_UP, after.x, after.y, SDL_BUTTON_LEFT);
         break;
       }
       case 3: {
         check("pixel-perfect keeps a pixel the stroke passed twice", imgPx(50, 70) == BLACK && imgPx(50, 71) == BLACK);
+        check("pixel-perfect keeps an L corner passed a second time", imgPx(31, 70) == BLACK && imgPx(32, 70) == BLACK);
         t.pixelPerfect = false;
         use(ETool::Curve);
         ImVec2 a = at(20, 20);

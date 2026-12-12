@@ -7,8 +7,10 @@ namespace david {
 
 // A flat list of tokens, loaded from themes/<name>.theme.json and mapped onto ImGui's style
 struct Theme {
-  struct ColorToken { const char* key; ImVec4 Theme::* member; };
-  struct ShapeToken { const char* key; float Theme::* member; float min, max; };
+  // key: the name in theme files; label: the name Settings shows (translated)
+  struct ColorToken { const char* key; const char* label; ImVec4 Theme::* member; };
+  // format: how the Settings slider shows the value
+  struct ShapeToken { const char* key; const char* label; float Theme::* member; float min, max; const char* format = "%.0f"; };
 
   std::string name = "Dev";
   // header: window title bars, docked panels' tab bars and the strip of open images
@@ -16,6 +18,8 @@ struct Theme {
   ImVec4 accent, accentHover, onAccent, good, warn, bad;
   ImVec4 canvasBg, checkerA, checkerB, selectionAnts, nub, grid;
   float radius = 0, borderWidth = 0, padding = 6, spacing = 6, fontSize = 15;
+  // Space above and below a text button's label: sets the height of text buttons only (ui::button)
+  float buttonPadding = 3.6f;
   std::string font;
 
   static const std::vector<ColorToken>& colorTokens();

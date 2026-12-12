@@ -142,7 +142,7 @@ void App::drawSizeDialog() {
   ImGui::SameLine();
   const char* resUnits[] = { tr("pixels/inch"), tr("pixels/cm") };
   ImGui::SetNextItemWidth(130 * dpi);
-  ImGui::Combo("##resUnit", &s.resUnit, resUnits, 2);
+  ui::combo("##resUnit", &s.resUnit, resUnits, 2);
 
   ImGui::SeparatorText(tr("Print size"));
   double pw = s.w / s.dpi * inchesPer, ph = s.h / s.dpi * inchesPer;
@@ -151,7 +151,7 @@ void App::drawSizeDialog() {
   ImGui::SameLine();
   const char* printUnits[] = { tr("inches"), tr("centimeters") };
   ImGui::SetNextItemWidth(130 * dpi);
-  ImGui::Combo("##printUnit", &s.printUnit, printUnits, 2);
+  ui::combo("##printUnit", &s.printUnit, printUnits, 2);
   row(tr("Height:"));
   if(ImGui::InputDouble("##ph", &ph, 0, 0, "%.2f")) { s.h = std::clamp(int(std::lround(ph / inchesPer * s.dpi)), 1, 65535); fromH(); }
   ImGui::SameLine(); ImGui::TextUnformatted(printUnits[s.printUnit]);
@@ -164,7 +164,7 @@ void App::drawSizeDialog() {
     ImGui::SameLine(labelW + indent);
     const char* modes[] = { tr("Best quality"), tr("Bicubic"), tr("Bilinear"), tr("Nearest neighbor"), tr("Supersampling") };
     ImGui::SetNextItemWidth(fieldW + 130 * dpi + ImGui::GetStyle().ItemSpacing.x);
-    ImGui::Combo("##resample", &s.resample, modes, int(EResample::COUNT));
+    ui::combo("##resample", &s.resample, modes, int(EResample::COUNT));
     ImGui::BeginDisabled(s.resample == int(EResample::Nearest));
     ImGui::Checkbox(tr("Use gamma correction"), &s.gamma);
     ImGui::EndDisabled();
@@ -208,7 +208,7 @@ void App::drawSizeDialog() {
     ImGui::SameLine(labelW + indent);
     const char* fills[] = { tr("Transparent"), tr("Primary color"), tr("Secondary color") };
     ImGui::SetNextItemWidth(fieldW + 130 * dpi + ImGui::GetStyle().ItemSpacing.x);
-    ImGui::Combo("##fill", &s.fill, fills, 3);
+    ui::combo("##fill", &s.fill, fills, 3);
   }
 
   ImGui::Spacing();

@@ -1,11 +1,17 @@
 #include "core/Document.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 
 namespace david {
 
+static uint64_t nextSerial() {
+  static std::atomic<uint64_t> counter{ 0 };
+  return ++counter;
+}
+
 Document::Document(int width, int height)
-  : selection(std::make_unique<Mask>(width, height)), _width(width), _height(height) {}
+  : selection(std::make_unique<Mask>(width, height)), serial(nextSerial()), _width(width), _height(height) {}
 
 std::unique_ptr<Document> Document::blank(int width, int height, uint32_t fill) {
   auto doc = std::make_unique<Document>(width, height);

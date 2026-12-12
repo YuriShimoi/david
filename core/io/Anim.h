@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace david {
@@ -26,6 +27,29 @@ namespace gif {
   // loops 0 = forever. The frame delay is kept in 1/100 s.
   std::vector<uint8_t> encode(int w, int h, const std::vector<AnimFrame>& frames, int loops);
   std::unique_ptr<Document> load(const std::vector<uint8_t>& bytes, std::string& error);
+
+  // Builds a GIF one frame at a time on a palette chosen up front (up to 255 opaque colors; a pixel of
+  // another color gets the nearest one). With transparency every frame is whole and cleared before the
+  // next; without it a frame after the first is only the rectangle that changed, drawn over the one before.
+  class Writer {
+  public:
+    Writer(int w, int h, std::vector<uint32_t> colors, bool transparency, int loops);
+    // px: rw × rh straight RGBA for the rectangle at x, y; with transparency, always the whole image
+    void add(int x, int y, int rw, int rh, const uint32_t* px, int ms);
+    // The file, once every frame is in
+    std::vector<uint8_t> finish();
+
+  private:
+    int indexOf(uint32_t c);
+    void u16(int v);
+
+    std::vector<uint8_t> _out;
+    std::vector<uint32_t> _colors;
+    std::unordered_map<uint32_t, int> _index;  // RGB to palette slot, filled as colors show up
+    int _bits = 1;
+    int _transparent = 0;
+    bool _transparency = false;
+  };
 }
 
 namespace apng {
@@ -33,6 +57,22 @@ namespace apng {
   // Every frame full size (dispose none, blend source), so any APNG reader shows it the same way
   std::vector<uint8_t> encode(int w, int h, const std::vector<AnimFrame>& frames, int loops);
   std::unique_ptr<Document> load(const std::vector<uint8_t>& bytes, std::string& error);
+
+  // Builds an APNG one frame at a time: the first frame whole, the next ones only the rectangle that
+  // changed (dispose none, blend source), so a long recording never sits in memory as whole frames
+  class Writer {
+  public:
+    // frames: how many add() calls follow (the file names the count before the first frame)
+    Writer(int w, int h, int frames, int loops);
+    // px: rw × rh straight RGBA for the rectangle at x, y; the first frame covers the whole image
+    void add(int x, int y, int rw, int rh, const uint32_t* px, int ms);
+    // The file, once every frame is in
+    std::vector<uint8_t> finish();
+
+  private:
+    std::vector<uint8_t> _out;
+    uint32_t _sequence = 0;
+  };
 }
 
 namespace webpanim {
@@ -40,6 +80,28 @@ namespace webpanim {
   // Lossless at quality 100, else lossy at that quality
   std::vector<uint8_t> encode(int w, int h, const std::vector<AnimFrame>& frames, int loops, int quality, std::string& error);
   std::unique_ptr<Document> load(const std::vector<uint8_t>& bytes, std::string& error);
+
+  // The widest or tallest image a WebP can hold
+  constexpr int MAX_SIDE = 16383;
+
+  // Builds a lossless animated WebP one frame at a time; the encoder keeps only what changed between frames
+  class Writer {
+  public:
+    Writer(int w, int h, int loops);
+    ~Writer();
+    Writer(const Writer&) = delete;
+    Writer& operator=(const Writer&) = delete;
+    // px: the whole image, straight RGBA
+    bool add(const uint32_t* px, int ms);
+    // The file, once every frame is in
+    std::vector<uint8_t> finish(std::string& error);
+
+  private:
+    void* _encoder = nullptr;  // WebPAnimEncoder
+    int _w = 0;
+    int _h = 0;
+    int _time = 0;             // ms from the start to the next frame
+  };
 }
 
 #pragma region [ Sprite sheets ]

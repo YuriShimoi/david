@@ -14,6 +14,8 @@ enum class EResample : uint8_t { Best, Bicubic, Bilinear, Nearest, Supersample, 
 // A resampled copy of the layer. Filters run on premultiplied alpha (and in linear light when gamma is on);
 // downscaling widens the filter so it averages every source pixel instead of skipping them.
 std::unique_ptr<Layer> resampleLayer(const Layer& src, int w, int h, EResample mode, bool gamma);
+// The same for straight RGBA pixels (sw × sh) into w × h
+std::vector<uint32_t> resamplePixels(const uint32_t* px, int sw, int sh, int w, int h, EResample mode, bool gamma);
 // The layer on a canvas of w × h with its old pixels at (dx, dy); new area filled with fill
 std::unique_ptr<Layer> reframeLayer(const Layer& src, int w, int h, int dx, int dy, uint32_t fill);
 

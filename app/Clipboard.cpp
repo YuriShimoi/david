@@ -119,6 +119,37 @@ static bool readClipboard(Lifted& out) {
 }
 #pragma endregion
 
+// FNV-1a over the size and pixels. Fully transparent pixels count as 0: their color may not survive the
+// clipboard.
+static uint64_t pixelsHash(const Lifted& img) {
+  const uint64_t prime = 1099511628211ull;
+  uint64_t hash = 14695981039346656037ull;
+  auto add = [&](uint64_t value) {
+    hash ^= value;
+    hash *= prime;
+  };
+  add(uint64_t(img.bounds.width()));
+  add(uint64_t(img.bounds.height()));
+  for(uint32_t p : img.px) {
+    bool transparent = (p >> 24) == 0;
+    add(transparent ? 0 : p);
+  }
+  return hash;
+}
+
+void App::rememberCopy(const Lifted& img) {
+  _copySource.docSerial = _doc->serial;
+  _copySource.x = img.bounds.x0;
+  _copySource.y = img.bounds.y0;
+  _copySource.pixels = pixelsHash(img);
+}
+
+// The clipboard still holds the last copy, and it was taken from the image now shown
+bool App::copiedHere(const Lifted& img) const {
+  if(_copySource.docSerial != _doc->serial) return false;
+  return _copySource.pixels == pixelsHash(img);
+}
+
 bool App::clipboardImageSize(int& w, int& h) {
   Lifted img;
   if(!readClipboard(img)) return false;
@@ -155,6 +186,7 @@ void App::copyImage(bool merged, bool cut) {
     img = lift(doc.active(), doc.hasSelection() ? *doc.selection : all);
     if(img.bounds.empty()) return;
   }
+  rememberCopy(img);
   // The picked objects of a vector layer go along as SVG
   std::string svgText;
   if(!merged && vectorMode() && !doc.selectedObjects.empty()) {
@@ -199,6 +231,7 @@ void App::pasteImage(EPaste where) {
   }
   Lifted img;
   if(!readClipboard(img)) { showError(tr("The clipboard has no image.")); return; }
+  _pasteAtSource = copiedHere(img);
   _pasted = std::move(img);
   int w = _pasted.bounds.width(), h = _pasted.bounds.height();
   if(where == EPaste::NewImage) {
@@ -216,8 +249,22 @@ void App::pasteImage(EPaste where) {
   else placePaste(false);
 }
 
+// One axis of a paste spot: moved just enough to sit inside the visible part of the canvas. A paste larger
+// than that part covers it instead. origin is the image coordinate at the view's edge, viewPx the view's
+// size in screen pixels.
+int App::fitInView(int pos, int size, double origin, int viewPx, int canvasSize) const {
+  double end = origin + viewPx / _nav.view.zoom;
+  int lo = std::max(0, int(std::ceil(origin)));
+  int hi = std::min(canvasSize, int(std::floor(end)));
+  if(hi <= lo) return pos;
+  int room = hi - lo;
+  if(size <= room) return std::clamp(pos, lo, hi - size);
+  return std::clamp(pos, hi - size, lo);
+}
+
 // Into the active layer (or a new one) as floating pixels on the Move Selected Pixels tool, at the top-left of the
-// visible area; Enter or another tool commits them
+// visible area, or where they were copied from when they come from this image (moved into view when that spot
+// is off screen); never past the canvas. Enter or another tool commits them.
 void App::placePaste(bool grow) {
   Document& doc = *_doc;
   int w = _pasted.bounds.width(), h = _pasted.bounds.height();
@@ -229,8 +276,14 @@ void App::placePaste(bool grow) {
   if(_pasteWhere == EPaste::NewLayer)
     addLayer(doc, std::make_unique<Layer>(doc.width(), doc.height(), std::string(tr("Layer")) + " " + std::to_string(doc.layers.size() + 1)),
              doc.activeLayer + 1, N_("Add New Layer"), ICON_FA_SQUARE_PLUS);
-  int x = std::clamp(int(std::floor(_nav.view.originX)), 0, std::max(0, doc.width() - w));
-  int y = std::clamp(int(std::floor(_nav.view.originY)), 0, std::max(0, doc.height() - h));
+  int wantX = int(std::floor(_nav.view.originX));
+  int wantY = int(std::floor(_nav.view.originY));
+  if(_pasteAtSource) {
+    wantX = fitInView(_copySource.x, w, _nav.view.originX, _nav.view.vpW, doc.width());
+    wantY = fitInView(_copySource.y, h, _nav.view.originY, _nav.view.vpH, doc.height());
+  }
+  int x = std::clamp(wantX, 0, std::max(0, doc.width() - w));
+  int y = std::clamp(wantY, 0, std::max(0, doc.height() - h));
   _pasted.bounds = { x, y, x + w - 1, y + h - 1 };
   useTool(ETool::MovePixels);
   tool().paste(*this, std::move(_pasted));

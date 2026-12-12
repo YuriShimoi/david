@@ -110,6 +110,18 @@ void App::stepTab(int step) {
 void App::closeTab(uint64_t id) {
   int index = tabIndex(id);
   if(index < 0) return;
+  // The image of the timelapse: the Timelapse window first; the image closes once the timelapse does
+  if(timelapseOpen() && id == _timelapse.tabId) {
+    activateTab(index);
+    auto closeAfter = [this, id] { closeTab(id); };
+    if(_timelapse.exporting) {
+      _timelapse.stopFor = ETimelapseStop::CloseTab;
+      _timelapse.after = closeAfter;
+      return;
+    }
+    askStopTimelapse(ETimelapseStop::CloseTab, closeAfter);
+    return;
+  }
   if(!tabDoc(index).modified()) {
     removeTab(id);
     return;
@@ -147,6 +159,18 @@ void App::removeTab(uint64_t id) {
 // Quitting asks about each changed image in turn; Cancel on any of them keeps David open
 void App::requestQuit() {
   commitTool();
+  // A timelapse: the Timelapse window first; quitting goes on once the timelapse is closed (a save still
+  // writing closes it when done)
+  if(timelapseOpen()) {
+    auto quitAfter = [this] { requestQuit(); };
+    if(_timelapse.exporting) {
+      _timelapse.stopFor = ETimelapseStop::Quit;
+      _timelapse.after = quitAfter;
+      return;
+    }
+    askStopTimelapse(ETimelapseStop::Quit, quitAfter);
+    return;
+  }
   // A save still writing: quit once it is done, so the question below sees the image as saved
   if(_saveRunning) {
     _quitAfterSave = true;

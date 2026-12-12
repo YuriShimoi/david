@@ -54,8 +54,10 @@ struct Lifted {
 };
 
 Lifted lift(const Layer& layer, const Mask& sel);
-// Erases the source (unless copying) and draws the lifted pixels transformed, recording touched tiles
-void stampLifted(Layer& layer, TileRecorder& rec, const Mask& sel, const Lifted& lifted, const Xform& xf, bool copy);
+// Erases the source (unless copying) and draws the lifted pixels transformed, recording touched tiles.
+// replace: inside the moved area the lifted pixels take the place of the ones below, transparent ones too.
+void stampLifted(Layer& layer, TileRecorder& rec, const Mask& sel, const Lifted& lifted, const Xform& xf, bool copy,
+                 bool replace = false);
 std::unique_ptr<Mask> transformMask(const Mask& mask, const Xform& xf);
 #pragma endregion
 

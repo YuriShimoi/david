@@ -143,16 +143,15 @@ static std::unique_ptr<Layer> perFrame(const Layer& src, int w, int h, const std
   return out;
 }
 
-static void resampleFrame(const Layer& src, int f, Layer& dst, int w, int h, EResample mode, bool gamma) {
-  Layer* out = &dst;
-  int sw = src.width(), sh = src.height();
-  allocateAll(*out);
+// Resamples a sw × sh source read through get(x, y) into w × h written through put(x, y, pixel); put is
+// called from several threads, each on its own rows
+template <class Get, class Put>
+static void resampleWith(int sw, int sh, const Get& get, int w, int h, const Put& put, EResample mode, bool gamma) {
   if(mode == EResample::Nearest) {
     for(int y = 0; y < h; y++) {
       int sy = std::min(sh - 1, int((y + 0.5) * sh / h));
-      for(int x = 0; x < w; x++) writePixel(*out, x, y, src.getAt(f, std::min(sw - 1, int((x + 0.5) * sw / w)), sy));
+      for(int x = 0; x < w; x++) put(x, y, get(std::min(sw - 1, int((x + 0.5) * sw / w)), sy));
     }
-    dropEmptyTiles(*out);
     return;
   }
 
@@ -171,7 +170,7 @@ static void resampleFrame(const Layer& src, int f, Layer& dst, int w, int h, ERe
     auto hrow = [&](int sy) -> const std::vector<float>& {
       auto& r = rows[sy];
       if(!r.empty()) return r;
-      for(int x = 0; x < sw; x++) load(src.getAt(f, x, sy), gamma, &srcRow[size_t(x) * 4]);
+      for(int x = 0; x < sw; x++) load(get(x, sy), gamma, &srcRow[size_t(x) * 4]);
       r.assign(size_t(w) * 4, 0.f);
       for(int x = 0; x < w; x++) {
         float* o = &r[size_t(x) * 4];
@@ -195,7 +194,7 @@ static void resampleFrame(const Layer& src, int f, Layer& dst, int w, int h, ERe
           const std::vector<float>& r = hrow(ty.start[y] + j);
           for(size_t i = 0; i < acc.size(); i++) acc[i] += r[i] * wt[j];
         }
-        for(int x = 0; x < w; x++) writePixel(*out, x, y, store(&acc[size_t(x) * 4], gamma));
+        for(int x = 0; x < w; x++) put(x, y, store(&acc[size_t(x) * 4], gamma));
       }
     }
   };
@@ -203,7 +202,22 @@ static void resampleFrame(const Layer& src, int f, Layer& dst, int w, int h, ERe
   for(int i = 1; i < threads; i++) pool.emplace_back(work);
   work();
   for(auto& t : pool) t.join();
-  dropEmptyTiles(*out);
+}
+
+static void resampleFrame(const Layer& src, int f, Layer& dst, int w, int h, EResample mode, bool gamma) {
+  allocateAll(dst);
+  auto get = [&](int x, int y) { return src.getAt(f, x, y); };
+  auto put = [&](int x, int y, uint32_t v) { writePixel(dst, x, y, v); };
+  resampleWith(src.width(), src.height(), get, w, h, put, mode, gamma);
+  dropEmptyTiles(dst);
+}
+
+std::vector<uint32_t> resamplePixels(const uint32_t* px, int sw, int sh, int w, int h, EResample mode, bool gamma) {
+  std::vector<uint32_t> out(size_t(w) * h);
+  auto get = [&](int x, int y) { return px[size_t(y) * sw + x]; };
+  auto put = [&](int x, int y, uint32_t v) { out[size_t(y) * w + x] = v; };
+  resampleWith(sw, sh, get, w, h, put, mode, gamma);
+  return out;
 }
 
 std::unique_ptr<Layer> resampleLayer(const Layer& src, int w, int h, EResample mode, bool gamma) {

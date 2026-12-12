@@ -34,7 +34,7 @@ static bool combo(const char* id, int& v, std::initializer_list<const char*> ite
   std::vector<const char*> names;
   for(const char* s : items) names.push_back(tr(s));
   ImGui::SetNextItemWidth(width);
-  bool changed = ImGui::Combo(id, &v, names.data(), int(names.size()));
+  bool changed = ui::combo(id, &v, names.data(), int(names.size()));
   ImGui::SetItemTooltip("%s", tr(tip));
   return changed;
 }

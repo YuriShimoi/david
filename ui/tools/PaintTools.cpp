@@ -217,7 +217,6 @@ public:
     _stroke = makeStroke(h, EInk::Paint, in, true);
     _x = int(std::floor(in.x)); _y = int(std::floor(in.y));
     _path.clear();
-    _visits.clear();
     line(h, _x, _y);
   }
 
@@ -305,24 +304,22 @@ private:
     return o;
   }
   std::vector<std::pair<int, int>> _path;  // the last pixels, for the pixel-perfect rule
-  std::map<std::pair<int, int>, int> _visits;  // how many times the stroke passed each pixel
 
   void plot(ToolHost& h, int x, int y) {
     if(!_path.empty() && _path.back() == std::pair(x, y)) return;
-    _stroke->cover(x, y, 255);
+    _stroke->plot(x, y);
     _path.push_back({ x, y });
-    _visits[{ x, y }]++;
     // Pixel-perfect (Aseprite's rule): the middle of three pixels that make an L corner goes back, unless the
-    // stroke passed it before (going back over a pixel and turning must not erase what was drawn there)
+    // stroke passed it more than once (going back over a pixel and turning must not erase what was drawn
+    // there). The stroke counts passes per image pixel, so mirrors and tiled wraps count too.
     if(h.settings().pixelPerfect && _path.size() >= 3) {
       auto [ax, ay] = _path[_path.size() - 3];
       auto [bx, by] = _path[_path.size() - 2];
       auto [cx, cy] = _path.back();
       bool corner = (ax == bx || ay == by) && (cx == bx || cy == by) && ax != cx && ay != cy;
-      bool passedOnce = _visits[{ bx, by }] == 1;
+      bool passedOnce = _stroke->passes(bx, by) <= 1;
       if(corner && passedOnce) {
-        _stroke->uncover(bx, by);
-        _visits[{ bx, by }] = 0;
+        _stroke->unplot(bx, by);
         _path.erase(_path.end() - 2);
       }
     }
@@ -452,7 +449,7 @@ public:
     int cur = 0;
     for(int i = 0; i < 4; i++) if(sizeVals[i] == s.pickerSize) cur = i;
     ImGui::SetNextItemWidth(90 * h.dpi());
-    if(ImGui::Combo("##sample", &cur, sizes, 4)) s.pickerSize = sizeVals[cur];
+    if(ui::combo("##sample", &cur, sizes, 4)) s.pickerSize = sizeVals[cur];
     ImGui::SetItemTooltip("%s", tr("Sampling"));
     ImGui::SameLine();
     toggle(ICON_TB_STACK_2, s.pickerImage, N_("Sample image (Ctrl)"));

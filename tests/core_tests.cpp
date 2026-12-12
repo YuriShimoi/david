@@ -33,6 +33,9 @@ static int printAssertStack(int, char* message, int*) {
 #include "core/Actions.h"
 #include "core/Animation.h"
 #include "core/io/Anim.h"
+#include "core/Timelapse.h"
+#include "core/io/Video.h"
+#include <cstring>
 #include "core/Autotile.h"
 #include "core/Blend.h"
 #include "core/Pattern.h"
@@ -800,6 +803,194 @@ static void testDither(const std::filesystem::path& dir) {
   testCleanAtState();
 }
 
+// Timelapse: steps that change nothing are skipped, a size change keeps working, and both exports give
+// back every kept step at the largest size, the last frame held longer
+static void testTimelapse(const std::filesystem::path& dir) {
+  const uint32_t RED = Color{ 255, 0, 0, 255 }.pack();
+  const uint32_t HALF = Color{ 0, 0, 255, 128 }.pack();
+  std::vector<uint32_t> first(40 * 30, WHITE);
+  first[0] = CLEAR;
+  first[1] = HALF;
+  std::vector<uint32_t> second = first;
+  for(int y = 10; y < 14; y++)
+    for(int x = 20; x < 25; x++) second[size_t(y) * 40 + x] = RED;
+  std::vector<uint32_t> wider(50 * 30, RED);
+
+  std::string recording = pathToUtf8(dir / "timelapse.dtl");
+  std::string err;
+  {
+    timelapse::Recorder recorder;
+    CHECK(recorder.start(recording, err));
+    recorder.add(first, 40, 30);
+    recorder.add(second, 40, 30);
+    recorder.add(second, 40, 30);  // no change: skipped
+    recorder.add(wider, 50, 30);
+    recorder.stop();
+    CHECK(recorder.steps() == 3);
+    CHECK(!recorder.failed());
+  }
+
+  timelapse::Reader reader;
+  CHECK(reader.open(recording));
+  timelapse::Patch patch;
+  CHECK(reader.next(patch) && patch.w == 40 && patch.h == 30);
+  // Only the red rectangle changed
+  CHECK(reader.next(patch) && patch.x == 20 && patch.y == 10 && patch.w == 5 && patch.h == 4);
+  CHECK(reader.next(patch) && patch.imageW == 50 && patch.w == 50);
+  CHECK(!reader.next(patch));
+
+  timelapse::ExportOptions options;
+  options.frameMs = 100;
+  options.holdMs = 900;
+  std::atomic<float> progress = 0;
+  for(auto format : { timelapse::EFormat::WebP, timelapse::EFormat::Apng }) {
+    bool webp = format == timelapse::EFormat::WebP;
+    options.format = format;
+    std::string out = pathToUtf8(dir / (webp ? "timelapse.webp" : "timelapse.png"));
+    CHECK(timelapse::exportFile(recording, out, options, progress, err));
+    CHECK(progress == 1.0f);
+    std::vector<uint8_t> bytes;
+    CHECK(readWholeFile(out, bytes));
+    auto doc = webp ? webpanim::load(bytes, err) : apng::load(bytes, err);
+    CHECK(doc && doc->width() == 50 && doc->height() == 30 && doc->frames.size() == 3);
+    if(!doc || doc->frames.size() != 3) continue;
+    auto one = flattenPixels(*doc, 0);
+    auto two = flattenPixels(*doc, 1);
+    auto three = flattenPixels(*doc, 2);
+    CHECK(one[0] == CLEAR && one[1] == HALF && one[2] == WHITE);
+    // The first steps were narrower: the rest of the frame is transparent
+    CHECK(one[45] == CLEAR);
+    CHECK(two[size_t(11) * 50 + 22] == RED && two[size_t(11) * 50 + 19] == WHITE);
+    CHECK(three[0] == RED && three[49] == RED);
+    CHECK(doc->frameMs(0) == 100 && doc->frameMs(2) == 1000);
+  }
+
+  // Scaled: 200% nearest doubles every pixel; 50% averages, keeping the ratio
+  {
+    options.format = timelapse::EFormat::Apng;
+    options.scalePercent = 200;
+    options.resample = EResample::Nearest;
+    std::string out = pathToUtf8(dir / "timelapse-2x.png");
+    CHECK(timelapse::exportFile(recording, out, options, progress, err));
+    std::vector<uint8_t> bytes;
+    CHECK(readWholeFile(out, bytes));
+    auto doc = apng::load(bytes, err);
+    CHECK(doc && doc->width() == 100 && doc->height() == 60 && doc->frames.size() == 3);
+    if(doc && doc->frames.size() == 3) {
+      auto two = flattenPixels(*doc, 1);
+      CHECK(two[size_t(22) * 100 + 44] == RED && two[size_t(23) * 100 + 45] == RED);
+      CHECK(two[size_t(22) * 100 + 39] == WHITE);
+    }
+    options.format = timelapse::EFormat::WebP;
+    options.scalePercent = 50;
+    options.resample = EResample::Best;
+    out = pathToUtf8(dir / "timelapse-half.webp");
+    CHECK(timelapse::exportFile(recording, out, options, progress, err));
+    CHECK(readWholeFile(out, bytes));
+    doc = webpanim::load(bytes, err);
+    CHECK(doc && doc->width() == 25 && doc->height() == 15 && doc->frames.size() == 3);
+    options.scalePercent = 100;
+    int w = 0;
+    int h = 0;
+    timelapse::scaledSize(201, 101, 150, w, h);
+    CHECK(w == 302 && h == 152);
+  }
+
+  // GIF with transparency: whole frames; half-transparent pixels count as opaque
+  {
+    options.format = timelapse::EFormat::Gif;
+    std::string out = pathToUtf8(dir / "timelapse.gif");
+    CHECK(timelapse::exportFile(recording, out, options, progress, err));
+    std::vector<uint8_t> bytes;
+    CHECK(readWholeFile(out, bytes));
+    auto doc = gif::load(bytes, err);
+    CHECK(doc && doc->width() == 50 && doc->frames.size() == 3);
+    if(doc && doc->frames.size() == 3) {
+      auto one = flattenPixels(*doc, 0);
+      auto two = flattenPixels(*doc, 1);
+      auto three = flattenPixels(*doc, 2);
+      CHECK(one[0] == CLEAR && one[1] == Color{ 0, 0, 255, 255 }.pack() && one[2] == WHITE && one[45] == CLEAR);
+      CHECK(two[size_t(11) * 50 + 22] == RED && two[size_t(11) * 50 + 19] == WHITE);
+      CHECK(three[0] == RED && three[49] == RED);
+      CHECK(doc->frameMs(0) == 100 && doc->frameMs(2) == 1000);
+    }
+  }
+
+  // GIF without transparency: frames after the first are only the changed rectangle, drawn over the last
+  {
+    std::vector<uint32_t> plain(40 * 30, WHITE);
+    std::vector<uint32_t> dot = plain;
+    dot[size_t(5) * 40 + 5] = RED;
+    std::vector<uint32_t> line = dot;
+    for(int x = 30; x < 35; x++) line[size_t(20) * 40 + x] = RED;
+    std::string opaque = pathToUtf8(dir / "timelapse-opaque.dtl");
+    timelapse::Recorder recorder;
+    CHECK(recorder.start(opaque, err));
+    recorder.add(plain, 40, 30);
+    recorder.add(dot, 40, 30);
+    recorder.add(line, 40, 30);
+    recorder.stop();
+    std::string out = pathToUtf8(dir / "timelapse-opaque.gif");
+    CHECK(timelapse::exportFile(opaque, out, options, progress, err));
+    std::vector<uint8_t> bytes;
+    CHECK(readWholeFile(out, bytes));
+    auto doc = gif::load(bytes, err);
+    CHECK(doc && doc->frames.size() == 3);
+    if(doc && doc->frames.size() == 3) {
+      auto last = flattenPixels(*doc, 2);
+      CHECK(last == line);
+    }
+  }
+
+  // MP4: a video file appears whole under its name (nothing half-written left behind)
+  if(mp4::available()) {
+    options.format = timelapse::EFormat::Mp4;
+    std::string out = pathToUtf8(dir / "timelapse.mp4");
+    CHECK(timelapse::exportFile(recording, out, options, progress, err));
+    std::vector<uint8_t> bytes;
+    CHECK(readWholeFile(out, bytes));
+    bool box = bytes.size() > 8 && std::memcmp(bytes.data() + 4, "ftyp", 4) == 0;
+    CHECK(box);
+    CHECK(!std::filesystem::exists(dir / "timelapse.mp4.part.mp4"));
+    // An odd size is padded to even sides
+    std::string odd = pathToUtf8(dir / "timelapse-odd.dtl");
+    timelapse::Recorder recorder;
+    CHECK(recorder.start(odd, err));
+    recorder.add(std::vector<uint32_t>(201 * 101, RED), 201, 101);
+    recorder.stop();
+    CHECK(timelapse::exportFile(odd, pathToUtf8(dir / "timelapse-odd.mp4"), options, progress, err));
+  }
+
+  // A stopped recorder resumes on the same file, still diffing against the last image it wrote
+  {
+    timelapse::Recorder recorder;
+    std::string resumed = pathToUtf8(dir / "timelapse-resume.dtl");
+    CHECK(recorder.start(resumed, err));
+    recorder.add(first, 40, 30);
+    recorder.stop();
+    CHECK(recorder.resume(resumed, err));
+    recorder.add(first, 40, 30);  // no change: skipped
+    recorder.add(second, 40, 30);
+    recorder.stop();
+    CHECK(recorder.steps() == 2);
+    timelapse::Reader again;
+    CHECK(again.open(resumed));
+    CHECK(again.next(patch) && patch.w == 40);
+    CHECK(again.next(patch) && patch.x == 20 && patch.w == 5);
+    CHECK(!again.next(patch));
+  }
+
+  // The view: zoomed in 2x around the image center shows the middle, zoomed out it averages
+  std::vector<uint32_t> image(4 * 4, CLEAR);
+  image[size_t(1) * 4 + 1] = RED;
+  auto zoomedIn = timelapse::viewPixels(image, 4, 4, 2, 2, 2);
+  CHECK(zoomedIn[0] == RED && zoomedIn[1] == RED && zoomedIn[2] == CLEAR);
+  auto zoomedOut = timelapse::viewPixels(image, 4, 4, 2, 2, 0.5);
+  Color average = Color::unpack(zoomedOut[size_t(1) * 4 + 1]);
+  CHECK(average.r == 255 && average.a == 64);
+  CHECK(zoomedOut[0] == CLEAR);
+}
+
 static void testAnimation(const std::filesystem::path& dir) {
   const uint32_t R = rgb(255, 0, 0), G = rgb(0, 255, 0), B = rgb(0, 0, 255);
   // Frames: a new empty frame, painting on it leaves frame 1 alone, undo goes back to the frame it was made on
@@ -1157,6 +1348,7 @@ int main(int argc, char** argv) {
     testPngRoundTrip(dir);
     testFormats(dir);
     testAnimation(dir);
+    testTimelapse(dir);
     testVector();
     std::printf(s_failed ? "%d FAILED\n" : "all passed\n", s_failed);
     return s_failed ? 1 : 0;
@@ -1188,6 +1380,7 @@ int main(int argc, char** argv) {
   testDither(dir);
   testFormats(dir);
   testAnimation(dir);
+  testTimelapse(dir);
   testVector();
   testVectorOps();
   for(int i = 1; i < argc; i++) testExternal(argv[i], dir);

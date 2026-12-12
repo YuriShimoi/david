@@ -7,6 +7,7 @@
 #include <map>
 #include "core/Color.h"
 #include "core/Text.h"
+#include "core/Timelapse.h"
 #include "core/Vector.h"
 #include "core/Document.h"
 #include "core/Effect.h"
@@ -222,6 +223,62 @@ private:
   bool _quitAfterSave = false;
   size_t _backgroundSaveMb = BACKGROUND_SAVE_MB;  // dev flag --background-save-mb: 0 = every save
   #pragma endregion
+
+  #pragma region [ Timelapse ]
+  // One image's steps (undo and redo too) recorded to a file in the config folder from the moment it is
+  // started (File menu, with a confirm). Picking the option again pauses it: the Timelapse window then
+  // saves it (as many times and file types as wanted), resumes it or closes it, which deletes the file.
+  // Closing its image or David opens that window first.
+  enum class ETimelapseStop { Option, Quit, CloseTab };
+  struct TimelapseRun {
+    std::unique_ptr<timelapse::Recorder> recorder;  // set while there is a timelapse (stopped while paused)
+    bool paused = false;
+    std::string recording;     // the recording file; empty when there is no timelapse
+    uint64_t tabId = 0;        // the image being recorded
+    uint64_t state = 0;        // its history state at the last look
+    int steps = 0;             // history changes seen since the start
+    bool wholeCanvas = true;   // false: the view as seen, at the canvas size
+    int maxW = 0;              // the largest image size recorded (the animation's size before scaling)
+    int maxH = 0;
+    bool saved = false;        // saved at least once since it started
+    std::string savedTo;       // the last file it was saved to
+    bool confirmClose = false; // the window asks before deleting a recording never saved
+    ETimelapseStop stopFor = ETimelapseStop::Option;
+    std::function<void()> after;  // runs once the timelapse is closed (quit, close the image)
+    std::thread exportThread;
+    std::atomic<bool> exporting = false;
+    std::atomic<float> progress = 0;
+    bool exportOk = false;
+    std::string exportPath;
+    uint64_t exportStart = 0;  // SDL ticks when the save began
+    std::string exportError;
+  };
+  TimelapseRun _timelapse;
+  bool recordingTimelapse() const { return _timelapse.recorder && !_timelapse.paused; }
+  bool timelapseOpen() const { return bool(_timelapse.recorder); }
+  bool timelapsePaused() const { return timelapseOpen() && _timelapse.paused; }
+  int timelapseFrames() const;
+  void startTimelapse();
+  // Nothing more is added to the file until it resumes
+  void pauseTimelapse();
+  void resumeTimelapse();
+  // Paused by the option: the question first. Paused, or closing the image or David: the Timelapse window.
+  // `after` runs once the timelapse is closed.
+  void askStopTimelapse(ETimelapseStop why, std::function<void()> after);
+  void showTimelapseSaveDialog();
+  void exportTimelapse(const std::string& path);
+  // Deletes the recording file and runs `after`
+  void closeTimelapse();
+  // Called every frame: records a step when the image's history moved, takes the export's result
+  void tickTimelapse();
+  void captureTimelapse();
+  void drawTimelapseDialogs();
+  void drawTimelapseWindow();
+  void drawTimelapseCloseConfirm(bool open);
+  void drawTimelapseSize(float labelW);
+  void stepField(const char* id, const char* label, int& value, int step, int lo, int hi, float labelW, float numberW, const char* format);
+  void drawTimelapseStatus();
+  #pragma endregion
   LayerProps _propsBefore;
   char _propsName[128] = {};
   #pragma endregion
@@ -399,6 +456,17 @@ private:
   enum class EPaste : uint8_t { Layer, NewLayer, NewImage };
   Lifted _pasted;
   EPaste _pasteWhere = EPaste::Layer;
+  // The last copy's image and spot: pasted back into the same image, it lands where it came from
+  struct CopySource {
+    uint64_t docSerial = 0;
+    int x = 0;
+    int y = 0;
+    uint64_t pixels = 0;  // pixelsHash of what was copied
+  };
+  CopySource _copySource;
+  bool _pasteAtSource = false;  // the paste being placed goes back to _copySource's spot
+  void rememberCopy(const Lifted& img);
+  bool copiedHere(const Lifted& img) const;
   void copyImage(bool merged, bool cut);
   void pasteImage(EPaste where);
   // The size of the image on the clipboard; false when it holds none
@@ -408,6 +476,7 @@ private:
   bool _newFromClipboard = false;
   void cropToSelection();
   void placePaste(bool grow);
+  int fitInView(int pos, int size, double origin, int viewPx, int canvasSize) const;
   void drawPasteDialog();
   // Vector layers (app/VectorUi.cpp)
   std::function<void()> _afterRaster;  // what a raster edit on a vector layer was about to do

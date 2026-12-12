@@ -231,7 +231,7 @@ bool paramWidget(const EffectParam& p, ParamValues& v, float dpi, const std::fun
       int i = int(val);
       std::vector<const char*> names;
       for(auto& c : p.choices) names.push_back(tr(c.c_str()));
-      if(ImGui::Combo("##v", &i, names.data(), int(names.size()))) { val = i; changed = true; }
+      if(ui::combo("##v", &i, names.data(), int(names.size()))) { val = i; changed = true; }
       break;
     }
     case EParam::Color: {
@@ -250,7 +250,7 @@ bool paramWidget(const EffectParam& p, ParamValues& v, float dpi, const std::fun
       // The dither pattern picks from the loaded patterns
       if(p.id == "pattern") {
         const Pattern* cur = findPattern(v.str(p.id));
-        if(ImGui::BeginCombo("##v", cur ? cur->name.c_str() : tr("(none)"))) {
+        if(ui::beginCombo("##v", cur ? cur->name.c_str() : tr("(none)"))) {
           for(auto& pt : patterns())
             if(ImGui::Selectable(pt.name.c_str(), cur == &pt)) { v.text[p.id] = pt.id; changed = true; }
           ImGui::EndCombo();

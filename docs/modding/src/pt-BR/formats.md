@@ -23,7 +23,7 @@ Um tema é um arquivo JSON na pasta `themes` (nativos) ou na pasta `themes` da s
 {
   "name": "Dev",
   "colors": { "bg": "#1A1A1A", "surface": "#212121", "accent": "#8BE9FD", "...": "..." },
-  "shape": { "radius": 4, "borderWidth": 0, "spacing": 6, "fontSize": 15, "font": "" }
+  "shape": { "radius": 4, "borderWidth": 0, "spacing": 6, "buttonPadding": 3.6, "fontSize": 15, "font": "" }
 }
 ```
 
@@ -37,7 +37,7 @@ Um tema é um arquivo JSON na pasta `themes` (nativos) ou na pasta `themes` da s
 | `canvasBg`, `checkerA`, `checkerB` | Ao redor da imagem e o xadrez de transparência |
 | `selectionAnts`, `nub` | Formigas marchantes e alças na tela |
 | `grid` | As linhas da grade (Exibir > Pixel Art > Grade); um tema sem ele usa a cor de destaque, suave |
-| `radius`, `borderWidth`, `spacing`, `fontSize`, `font` | Raio dos cantos, largura da borda, espaçamento entre itens, tamanho da fonte da interface e arquivo de fonte |
+| `radius`, `borderWidth`, `spacing`, `buttonPadding`, `fontSize`, `font` | Raio dos cantos, largura da borda, espaçamento entre itens, espaço acima e abaixo do rótulo dos botões de texto (a altura deles; botões de ícone, campos e menus mantêm a sua), tamanho da fonte da interface e arquivo de fonte |
 
 ## O arquivo .david
 

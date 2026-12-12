@@ -332,7 +332,8 @@ static uint32_t sampleRgba(Get get, int w, int h, Point p, bool bilinear) {
   return ch(0) | (ch(1) << 8) | (ch(2) << 16) | (uint32_t(std::clamp(acc[3] * 255 + 0.5, 0.0, 255.0)) << 24);
 }
 
-void stampLifted(Layer& layer, TileRecorder& rec, const Mask& sel, const Lifted& lifted, const Xform& xf, bool copy) {
+void stampLifted(Layer& layer, TileRecorder& rec, const Mask& sel, const Lifted& lifted, const Xform& xf, bool copy,
+                 bool replace) {
   const IRect& b = lifted.bounds;
   if(b.empty()) return;
   if(!copy) {
@@ -348,10 +349,20 @@ void stampLifted(Layer& layer, TileRecorder& rec, const Mask& sel, const Lifted&
   // Mirroring (a -1 scale) still maps pixel to pixel
   bool bilinear = xf.angle != 0 || std::abs(xf.sx) != 1 || std::abs(xf.sy) != 1;
   IRect d = transformedBox(b, xf, layer.width(), layer.height());
+  // Replace: where the moved area fully covers a pixel, the lifted pixel takes its place, transparent ones
+  // too; soft edges still blend
+  std::unique_ptr<Mask> area;
+  if(replace) area = transformMask(sel, xf);
   for(int y = d.y0; y <= d.y1; y++) {
     for(int x = d.x0; x <= d.x1; x++) {
       Point s = xf.inverse({ x + 0.5, y + 0.5 });
       uint32_t c = sampleRgba(get, lw, lh, { s.x - b.x0, s.y - b.y0 }, bilinear);
+      bool replaced = area && area->get(x, y) == 255;
+      if(replaced) {
+        rec.touchPixel(x, y);
+        layer.set(x, y, c);
+        continue;
+      }
       if(!(c >> 24)) continue;
       rec.touchPixel(x, y);
       layer.set(x, y, blendOver(layer.get(x, y), c));

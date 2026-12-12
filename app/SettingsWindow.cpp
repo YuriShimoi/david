@@ -39,7 +39,7 @@ static bool iconToggle(const char* icon, bool& v, const char* tip, const Theme&)
 // Text buttons keep a fill, so they still read as buttons next to flat icons
 static bool textButton(const char* label, const Theme& t) {
   ImGui::PushStyleColor(ImGuiCol_Button, t.raised);
-  bool r = ImGui::Button(label);
+  bool r = ui::button(label);
   ImGui::PopStyleColor();
   return r;
 }
@@ -271,7 +271,7 @@ void App::settingsAppearance() {
   rowLabel(tr("Language"), col);
   ImGui::SetNextItemWidth(220 * _dpi);
   std::string langDir = paths::exeDir() + "lang/";
-  if(ImGui::BeginCombo("##lang", languageName(langDir, _cfg.language).c_str())) {
+  if(ui::beginCombo("##lang", languageName(langDir, _cfg.language).c_str())) {
     for(auto& code : languages(langDir)) {
       if(ImGui::Selectable(languageName(langDir, code).c_str(), code == _cfg.language)) {
         std::string err;
@@ -284,7 +284,7 @@ void App::settingsAppearance() {
   ImGui::SetNextItemWidth(220 * _dpi);
   const char* setName = tr("Classic");
   for(auto& s : icons::iconSets()) if(s.id == _cfg.iconSet) setName = tr(s.label);
-  if(ImGui::BeginCombo("##iconSet", setName)) {
+  if(ui::beginCombo("##iconSet", setName)) {
     for(auto& s : icons::iconSets()) {
       if(!ImGui::Selectable(tr(s.label), s.id == _cfg.iconSet)) continue;
       _cfg.iconSet = s.id;
@@ -322,7 +322,8 @@ void App::settingsAppearance() {
     }
     commit |= ImGui::IsItemDeactivatedAfterEdit();
     ImGui::SameLine();
-    ImGui::TextUnformatted(tok.key);
+    ImGui::TextUnformatted(tr(tok.label));
+    ImGui::SetItemTooltip("%s: %s", tr("Name in theme files"), tok.key);
     const Theme& t = _themeBase;
     if(!std::strcmp(tok.key, "text")) warnContrast(std::min({ contrastRatio(t.text, t.bg), contrastRatio(t.text, t.surface), contrastRatio(t.text, t.raised) }), 4.5f);
     if(!std::strcmp(tok.key, "textMuted")) warnContrast(contrastRatio(t.textMuted, t.surface), 3.0f);
@@ -333,18 +334,21 @@ void App::settingsAppearance() {
   sectionHeader(tr("Shape"), _boldFont, _theme);
   Theme defaults = _themes.defaults(_themeId);
   for(auto& tok : Theme::shapeTokens()) {
-    rowLabel(tok.key, 140 * _dpi);
+    rowLabel(tr(tok.label), 140 * _dpi);
+    ImGui::SetItemTooltip("%s: %s", tr("Name in theme files"), tok.key);
     ImGui::SetNextItemWidth(220 * _dpi);
     ImGui::PushID(tok.key);
     float& v = _themeBase.*tok.member;
-    if(ImGui::SliderFloat("##s", &v, tok.min, tok.max, "%.0f")) changed = true;
+    if(ImGui::SliderFloat("##s", &v, tok.min, tok.max, tok.format)) changed = true;
     commit |= ImGui::IsItemDeactivatedAfterEdit();
     // Back to the theme's own value
     float def = defaults.*tok.member;
     ImGui::SameLine();
     ImGui::BeginDisabled(v == def);
     char tip[96];
-    std::snprintf(tip, sizeof tip, "%s (%.0f)", tr("Reset to the theme's value"), def);
+    char value[16];
+    std::snprintf(value, sizeof value, tok.format, def);
+    std::snprintf(tip, sizeof tip, "%s (%s)", tr("Reset to the theme's value"), value);
     if(ui::iconButton("##reset", ICON_FA_ROTATE_LEFT, { ImGui::GetFrameHeight(), ImGui::GetFrameHeight() }, false, tip)) {
       v = def;
       changed = commit = true;
@@ -373,7 +377,7 @@ void App::toolStripSideCombo() {
   for(int i = 0; i < 3; i++) {
     if(_cfg.toolStripSide == ids[i]) current = i;
   }
-  if(!ImGui::BeginCombo("##toolStripSide", tr(names[current]))) return;
+  if(!ui::beginCombo("##toolStripSide", tr(names[current]))) return;
   for(int i = 0; i < 3; i++) {
     if(ImGui::Selectable(tr(names[i]), i == current)) _cfg.toolStripSide = ids[i];
   }
@@ -421,7 +425,7 @@ void App::settingsTools() {
   const char* sizes[] = { "1 × 1", "3 × 3", "5 × 5", "9 × 9" };
   int vals[] = { 1, 3, 5, 9 }, cur = 0;
   for(int i = 0; i < 4; i++) if(vals[i] == t.pickerSize) cur = i;
-  if(ImGui::Combo("##ps", &cur, sizes, 4)) t.pickerSize = vals[cur];
+  if(ui::combo("##ps", &cur, sizes, 4)) t.pickerSize = vals[cur];
   rowLabel(tr("Sample image"), col);
   ImGui::Checkbox("##pi", &t.pickerImage);
   rowLabel(tr("Switch back after"), col);
@@ -492,7 +496,7 @@ void App::settingsCanvas() {
   float gv[] = { 0, 4, 8, 16 };
   int g = 2;
   for(int i = 0; i < 4; i++) if(gv[i] == _cfg.gridZoom) g = i;
-  if(ImGui::Combo("##grid", &g, grids, 4)) _cfg.gridZoom = gv[g];
+  if(ui::combo("##grid", &g, grids, 4)) _cfg.gridZoom = gv[g];
   rowLabel(tr("Wheel zooms"), col);
   ImGui::Checkbox("##wz", &_cfg.wheelZooms);
   ImGui::SetItemTooltip("%s", tr("Off: wheel scrolls, Ctrl+wheel zooms (Paint.NET)"));

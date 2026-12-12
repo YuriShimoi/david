@@ -1,4 +1,5 @@
 #include "ui/Theme.h"
+#include "core/Text.h"
 #include "core/io/Png.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -43,20 +44,38 @@ float contrastRatio(const ImVec4& fg, const ImVec4& bg) {
 #pragma region [ Tokens ]
 const std::vector<Theme::ColorToken>& Theme::colorTokens() {
   static const std::vector<ColorToken> list = {
-    { "bg", &Theme::bg }, { "header", &Theme::header }, { "surface", &Theme::surface }, { "raised", &Theme::raised }, { "line", &Theme::line },
-    { "hover", &Theme::hover }, { "pressed", &Theme::pressed }, { "text", &Theme::text }, { "textMuted", &Theme::textMuted },
-    { "accent", &Theme::accent }, { "accentHover", &Theme::accentHover }, { "onAccent", &Theme::onAccent },
-    { "good", &Theme::good }, { "warn", &Theme::warn }, { "bad", &Theme::bad },
-    { "canvasBg", &Theme::canvasBg }, { "checkerA", &Theme::checkerA }, { "checkerB", &Theme::checkerB },
-    { "selectionAnts", &Theme::selectionAnts }, { "nub", &Theme::nub }, { "grid", &Theme::grid },
+    { "bg", N_("Background"), &Theme::bg },
+    { "header", N_("Title bars"), &Theme::header },
+    { "surface", N_("Panels"), &Theme::surface },
+    { "raised", N_("Fields"), &Theme::raised },
+    { "line", N_("Lines"), &Theme::line },
+    { "hover", N_("Hover"), &Theme::hover },
+    { "pressed", N_("Pressed"), &Theme::pressed },
+    { "text", N_("Text"), &Theme::text },
+    { "textMuted", N_("Muted text"), &Theme::textMuted },
+    { "accent", N_("Accent"), &Theme::accent },
+    { "accentHover", N_("Accent hover"), &Theme::accentHover },
+    { "onAccent", N_("Text on accent"), &Theme::onAccent },
+    { "good", N_("Success"), &Theme::good },
+    { "warn", N_("Warning"), &Theme::warn },
+    { "bad", N_("Error"), &Theme::bad },
+    { "canvasBg", N_("Around the canvas"), &Theme::canvasBg },
+    { "checkerA", N_("Checkerboard 1"), &Theme::checkerA },
+    { "checkerB", N_("Checkerboard 2"), &Theme::checkerB },
+    { "selectionAnts", N_("Selection outline"), &Theme::selectionAnts },
+    { "nub", N_("Handles"), &Theme::nub },
+    { "grid", N_("Grid"), &Theme::grid },
   };
   return list;
 }
 
 const std::vector<Theme::ShapeToken>& Theme::shapeTokens() {
   static const std::vector<ShapeToken> list = {
-    { "radius", &Theme::radius, 0, 12 }, { "borderWidth", &Theme::borderWidth, 0, 2 },
-    { "spacing", &Theme::spacing, 2, 16 }, { "fontSize", &Theme::fontSize, 10, 24 },
+    { "radius", N_("Corner radius"), &Theme::radius, 0, 12 },
+    { "borderWidth", N_("Border width"), &Theme::borderWidth, 0, 2 },
+    { "spacing", N_("Spacing"), &Theme::spacing, 2, 16 },
+    { "buttonPadding", N_("Button height"), &Theme::buttonPadding, 0, 12, "%.1f" },
+    { "fontSize", N_("Font size"), &Theme::fontSize, 10, 24 },
   };
   return list;
 }

@@ -191,6 +191,105 @@ std::unique_ptr<Document> load(const std::vector<uint8_t>& bytes, std::string& e
   stbi_image_free(delays);
   return documentFromFrames(w, h, frames);
 }
+
+Writer::Writer(int w, int h, std::vector<uint32_t> colors, bool transparency, int loops) {
+  for(uint32_t c : colors) {
+    uint32_t rgb = c & 0xFFFFFF;
+    if(_index.emplace(rgb, int(_colors.size())).second) _colors.push_back(rgb);
+  }
+  if(_colors.size() > 255) _colors.resize(255);
+  if(_colors.empty()) _colors.push_back(0);
+  _transparency = transparency;
+  _transparent = int(_colors.size());
+  while((1 << _bits) < _transparent + 1) _bits++;
+  _out = { 'G', 'I', 'F', '8', '9', 'a' };
+  u16(w);
+  u16(h);
+  int sizeField = _bits - 1;
+  _out.push_back(uint8_t(0x80 | sizeField << 4 | sizeField));
+  _out.push_back(0);
+  _out.push_back(0);
+  for(int i = 0; i < (1 << _bits); i++) {
+    uint32_t c = i < int(_colors.size()) ? _colors[i] : 0;
+    _out.push_back(uint8_t(c));
+    _out.push_back(uint8_t(c >> 8));
+    _out.push_back(uint8_t(c >> 16));
+  }
+  const char* netscape = "NETSCAPE2.0";
+  _out.push_back(0x21);
+  _out.push_back(0xFF);
+  _out.push_back(11);
+  _out.insert(_out.end(), netscape, netscape + 11);
+  _out.push_back(3);
+  _out.push_back(1);
+  u16(loops);
+  _out.push_back(0);
+}
+
+void Writer::u16(int v) {
+  _out.push_back(uint8_t(v & 255));
+  _out.push_back(uint8_t((v >> 8) & 255));
+}
+
+// The palette slot of an opaque color: its own, or the nearest one
+int Writer::indexOf(uint32_t c) {
+  uint32_t rgb = c & 0xFFFFFF;
+  auto found = _index.find(rgb);
+  if(found != _index.end()) return found->second;
+  int best = 0;
+  int bestDistance = INT32_MAX;
+  for(int i = 0; i < int(_colors.size()); i++) {
+    int dr = int(rgb & 0xFF) - int(_colors[i] & 0xFF);
+    int dg = int((rgb >> 8) & 0xFF) - int((_colors[i] >> 8) & 0xFF);
+    int db = int((rgb >> 16) & 0xFF) - int((_colors[i] >> 16) & 0xFF);
+    int distance = dr * dr + dg * dg + db * db;
+    if(distance >= bestDistance) continue;
+    best = i;
+    bestDistance = distance;
+  }
+  _index.emplace(rgb, best);
+  return best;
+}
+
+void Writer::add(int x, int y, int rw, int rh, const uint32_t* px, int ms) {
+  // Whole frames with transparency are cleared before the next (dispose to background); rectangles stay
+  int dispose = _transparency ? 2 : 1;
+  int flags = dispose << 2;
+  if(_transparency) flags = flags | 1;
+  int delay = std::max(1, int(std::lround(ms / 10.0)));
+  _out.push_back(0x21);
+  _out.push_back(0xF9);
+  _out.push_back(4);
+  _out.push_back(uint8_t(flags));
+  u16(delay);
+  _out.push_back(uint8_t(_transparent));
+  _out.push_back(0);
+  _out.push_back(0x2C);
+  u16(x);
+  u16(y);
+  u16(rw);
+  u16(rh);
+  _out.push_back(0);
+  std::vector<uint8_t> indices(size_t(rw) * rh);
+  for(size_t i = 0; i < indices.size(); i++) {
+    bool clear = (px[i] >> 24) < 128;
+    indices[i] = uint8_t(clear && _transparency ? _transparent : indexOf(px[i]));
+  }
+  int minCode = std::max(2, _bits);
+  _out.push_back(uint8_t(minCode));
+  std::vector<uint8_t> data = lzw(indices, minCode);
+  for(size_t i = 0; i < data.size(); i += 255) {
+    size_t n = std::min<size_t>(255, data.size() - i);
+    _out.push_back(uint8_t(n));
+    _out.insert(_out.end(), data.begin() + i, data.begin() + i + n);
+  }
+  _out.push_back(0);
+}
+
+std::vector<uint8_t> Writer::finish() {
+  _out.push_back(0x3B);
+  return std::move(_out);
+}
 }
 #pragma endregion
 
@@ -334,6 +433,66 @@ std::unique_ptr<Document> load(const std::vector<uint8_t>& bytes, std::string& e
   if(frames.empty()) { error = "no frames"; return nullptr; }
   return documentFromFrames(w, h, frames);
 }
+
+Writer::Writer(int w, int h, int frames, int loops) {
+  _out.assign(SIG, SIG + 8);
+  std::vector<uint8_t> ihdr;
+  put32(ihdr, uint32_t(w));
+  put32(ihdr, uint32_t(h));
+  const uint8_t BIT_DEPTH = 8;
+  const uint8_t COLOR_RGBA = 6;
+  ihdr.push_back(BIT_DEPTH);
+  ihdr.push_back(COLOR_RGBA);
+  ihdr.push_back(0);  // deflate
+  ihdr.push_back(0);  // adaptive filters
+  ihdr.push_back(0);  // not interlaced
+  writeChunk(_out, "IHDR", ihdr);
+  std::vector<uint8_t> actl;
+  put32(actl, uint32_t(frames));
+  put32(actl, uint32_t(loops));
+  writeChunk(_out, "acTL", actl);
+}
+
+void Writer::add(int x, int y, int rw, int rh, const uint32_t* px, int ms) {
+  bool first = _sequence == 0;
+  std::vector<uint8_t> fctl;
+  put32(fctl, _sequence);
+  _sequence++;
+  put32(fctl, uint32_t(rw));
+  put32(fctl, uint32_t(rh));
+  put32(fctl, uint32_t(x));
+  put32(fctl, uint32_t(y));
+  uint16_t delay = uint16_t(std::clamp(ms, 1, 65535));
+  put16(fctl, delay);
+  put16(fctl, 1000);  // the delay is in ms
+  fctl.push_back(0);  // dispose none
+  fctl.push_back(0);  // blend source: the rectangle replaces what was there, transparent pixels too
+  writeChunk(_out, "fcTL", fctl);
+
+  auto copyRow = [&](int row, uint32_t* out) {
+    const uint32_t* from = px + size_t(row) * rw;
+    std::memcpy(out, from, size_t(rw) * 4);
+  };
+  const int RGBA = 1;
+  auto one = png::encode(rw, rh, copyRow, RGBA);
+  for(auto& c : chunks(one)) {
+    if(c.type != "IDAT") continue;
+    if(first) {
+      writeChunk(_out, "IDAT", c.data);
+      continue;
+    }
+    std::vector<uint8_t> fdat;
+    put32(fdat, _sequence);
+    _sequence++;
+    fdat.insert(fdat.end(), c.data.begin(), c.data.end());
+    writeChunk(_out, "fdAT", fdat);
+  }
+}
+
+std::vector<uint8_t> Writer::finish() {
+  writeChunk(_out, "IEND", {});
+  return std::move(_out);
+}
 }
 #pragma endregion
 
@@ -373,6 +532,57 @@ std::vector<uint8_t> encode(int w, int h, const std::vector<AnimFrame>& frames, 
   else error = "can't encode WebP";
   WebPDataClear(&data);
   WebPAnimEncoderDelete(enc);
+  return out;
+}
+
+Writer::Writer(int w, int h, int loops) : _w(w), _h(h) {
+  WebPAnimEncoderOptions options;
+  WebPAnimEncoderOptionsInit(&options);
+  options.anim_params.loop_count = loops;
+  options.allow_mixed = 0;
+  // No key frames past the first: each frame is stored as its changed rectangle only
+  options.kmax = 0;
+  _encoder = WebPAnimEncoderNew(w, h, &options);
+}
+
+Writer::~Writer() {
+  if(_encoder) WebPAnimEncoderDelete(static_cast<WebPAnimEncoder*>(_encoder));
+}
+
+bool Writer::add(const uint32_t* px, int ms) {
+  if(!_encoder) return false;
+  WebPConfig config;
+  WebPConfigInit(&config);
+  // Lossless, at a middle effort: long recordings stay quick to write
+  const int EFFORT = 3;
+  WebPConfigLosslessPreset(&config, EFFORT);
+  WebPPicture picture;
+  WebPPictureInit(&picture);
+  picture.width = _w;
+  picture.height = _h;
+  picture.use_argb = 1;
+  const uint8_t* bytes = reinterpret_cast<const uint8_t*>(px);
+  auto encoder = static_cast<WebPAnimEncoder*>(_encoder);
+  bool ok = WebPPictureImportRGBA(&picture, bytes, _w * 4);
+  if(ok) ok = WebPAnimEncoderAdd(encoder, &picture, _time, &config);
+  WebPPictureFree(&picture);
+  _time += ms;
+  return ok;
+}
+
+std::vector<uint8_t> Writer::finish(std::string& error) {
+  std::vector<uint8_t> out;
+  auto encoder = static_cast<WebPAnimEncoder*>(_encoder);
+  if(!encoder) {
+    error = "can't start the WebP encoder";
+    return out;
+  }
+  WebPData data;
+  WebPDataInit(&data);
+  bool ended = WebPAnimEncoderAdd(encoder, nullptr, _time, nullptr);
+  if(ended && WebPAnimEncoderAssemble(encoder, &data)) out.assign(data.bytes, data.bytes + data.size);
+  else error = "can't encode WebP";
+  WebPDataClear(&data);
   return out;
 }
 

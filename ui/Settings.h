@@ -46,6 +46,15 @@ struct Settings {
   std::map<std::string, std::vector<float>> floatRects;  // panel id -> x, y, w, h of the floating window
   int historyMb = 512;
   int autosaveMinutes = 3;  // 0 = off; the copy that is offered back after a crash
+  // Timelapse: record every N history steps; whole canvas, or the view as seen (zoom and pan) at the
+  // canvas size; the file: 0 animated WebP (lossless), 1 APNG; frame time and how long the last one stays
+  int timelapseEvery = 1;
+  bool timelapseCanvas = true;
+  int timelapseFormat = 0;
+  int timelapseFrameMs = 100;
+  int timelapseHoldMs = 2000;
+  int timelapseScale = 100;    // percent
+  int timelapseResample = 3;   // EResample; nearest neighbor keeps pixel art crisp
   int newW = 800, newH = 600;
   bool showTools = true, showHistory = true, showLayers = true, showColors = true, showProbe = false;
   bool showTilePreview = false, showPalette = false;  // pixel-art windows, hidden by default

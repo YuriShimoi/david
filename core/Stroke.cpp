@@ -20,12 +20,21 @@ uint32_t applyInk(EInk ink, uint32_t before, uint32_t color, int coverage) {
 Stroke::Stroke(Document& doc, Layer& layer, EInk ink, uint32_t color)
   : _doc(doc), _layer(layer), _rec(layer), _coverage(layer.width(), layer.height()), _ink(ink), _color(color) {}
 
+bool Stroke::wrapped(int& x, int& y) const {
+  int w = _layer.width();
+  int h = _layer.height();
+  if(_space.wrapX) x = ((x % w) + w) % w;
+  if(_space.wrapY) y = ((y % h) + h) % h;
+  return _layer.contains(x, y);
+}
+
+uint64_t Stroke::passKey(int x, int y) const {
+  return uint64_t(y) * uint64_t(_layer.width()) + uint64_t(x);
+}
+
 template<class F> void Stroke::each(int x, int y, F fn) {
-  int w = _layer.width(), h = _layer.height();
   auto wrap = [&](int px, int py) {
-    if(_space.wrapX) px = ((px % w) + w) % w;
-    if(_space.wrapY) py = ((py % h) + h) % h;
-    if(_layer.contains(px, py)) fn(px, py);
+    if(wrapped(px, py)) fn(px, py);
   };
   // Mirror pixel centers across the axis: x + 0.5 -> 2a - x - 0.5
   int mx = int(std::floor(2 * _space.axisX - x - 0.5)), my = int(std::floor(2 * _space.axisY - y - 0.5));
@@ -63,6 +72,30 @@ void Stroke::coverOne(int x, int y, int coverage) {
 
 void Stroke::uncover(int x, int y) {
   each(x, y, [&](int px, int py) {
+    if(!_coverage.get(px, py)) return;
+    _coverage.set(px, py, 0);
+    _layer.set(px, py, _rec.beforePixel(px, py));
+  });
+}
+
+void Stroke::plot(int x, int y) {
+  cover(x, y, 255);
+  each(x, y, [&](int px, int py) {
+    _passes[passKey(px, py)]++;
+  });
+}
+
+int Stroke::passes(int x, int y) const {
+  if(!wrapped(x, y)) return 0;
+  auto it = _passes.find(passKey(x, y));
+  if(it == _passes.end()) return 0;
+  return it->second;
+}
+
+// The pass counts stay: a later pass over a pixel taken back makes it a second pass, which keeps it
+void Stroke::unplot(int x, int y) {
+  each(x, y, [&](int px, int py) {
+    if(passes(px, py) > 1) return;
     if(!_coverage.get(px, py)) return;
     _coverage.set(px, py, 0);
     _layer.set(px, py, _rec.beforePixel(px, py));

@@ -145,7 +145,7 @@ public:
     labelled(label);
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
     bool r = false;
-    if(ImGui::BeginCombo("##v", index < int(options.size()) ? options[index].c_str() : "")) {
+    if(ui::beginCombo("##v", index < int(options.size()) ? options[index].c_str() : "")) {
       for(int i = 0; i < int(options.size()); i++)
         if(ImGui::Selectable(options[i].c_str(), i == index)) { index = i; r = true; }
       ImGui::EndCombo();

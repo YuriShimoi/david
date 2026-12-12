@@ -28,7 +28,8 @@ namespace david {
 
 static Uint32 s_fileEvent = 0, s_tickEvent = 0;
 enum EFileDialog { FILE_OPEN = 1, FILE_SAVE = 2, FILE_PALETTE_LOAD = 3, FILE_PALETTE_SAVE = 4, FILE_EFFECT_PARAM = 5, FILE_EXPORT_ANIM = 6, FILE_IMPORT_SHEET = 7,
-                   FILE_IMPORT_SVG = 8, FILE_EXPORT_SVG = 9, FILE_FROM_INSTANCE = 10 };
+                   FILE_IMPORT_SVG = 8, FILE_EXPORT_SVG = 9, FILE_FROM_INSTANCE = 10,
+                   FILE_TIMELAPSE = 11 };
 // Open lists every format that loads; Save As every one that saves
 static const SDL_DialogFileFilter OPEN_FILTER[] = { { "Images", "png;david;ora;webp;jpg;jpeg;bmp;tga;gif;qoi" }, { "All files", "*" } };
 // With vector support on, SVG opens too
@@ -364,6 +365,7 @@ void App::applyTheme() {
   if(_dpi <= 0) _dpi = 1;
   _theme.apply(ImGui::GetStyle(), _dpi);
   ui::setAccent(_theme.accent, _theme.accentHover, _theme.onAccent);
+  ui::setButtonPadding(_theme.buttonPadding * _dpi);
 }
 
 // Switching to floating undocks every panel to its Paint.NET corner; switching back rebuilds the docked layout
@@ -473,6 +475,14 @@ void App::setupCommands() {
   add({ "anim.layersToFrames", N_("Layers to Frames"), ICON_TB_MOVIE, {}, [this] { commitTool(); layersToFrames(*_doc, ICON_TB_MOVIE); }, [this] { return _doc->layers.size() > 1; } });
   add({ "anim.framesToLayers", N_("Frames to Layers"), ICON_FA_LAYER_GROUP, {}, [this] { commitTool(); framesToLayers(*_doc, ICON_FA_LAYER_GROUP); }, animated });
   view({ "file.exportAnim", N_("Export Animation..."), ICON_TB_TABLE_EXPORT, {}, [this] { _popup = "###exportanim"; } });
+  auto timelapseFree = [this] {
+    bool saving = _timelapse.exporting;
+    return !saving;
+  };
+  view({ "file.timelapse", N_("Record Timelapse..."), ICON_FA_VIDEO, {}, [this] {
+    if(timelapseOpen()) askStopTimelapse(ETimelapseStop::Option, nullptr);
+    else _popup = "###tlstart";
+  }, timelapseFree });
   view({ "file.importSheet", N_("Import Sprite Sheet..."), ICON_TB_TABLE_IMPORT, {}, [this] {
     static const SDL_DialogFileFilter f[] = { { "Images", "png;webp;gif;bmp;tga;qoi;jpg;jpeg" } };
     SDL_ShowOpenFileDialog(onFileDialog, reinterpret_cast<void*>(intptr_t(FILE_IMPORT_SHEET)), _window, f, 1, nullptr, false);
@@ -583,12 +593,16 @@ void App::run() {
 // A background save keeps frames coming until the frame after it ends has taken its result, and layer
 // thumbnails until the ones left for later frames are built
 bool App::animating() const {
-  return _doc->hasSelection() || _tools[_tool]->busy() || _cfg.showProbe || playing() || _saveThread.joinable() || _thumbs.pending();
+  return _doc->hasSelection() || _tools[_tool]->busy() || _cfg.showProbe || playing() || _saveThread.joinable() || _thumbs.pending() ||
+         _timelapse.exportThread.joinable();
 }
 
 void App::shutdown() {
   platform::stopListening();
   waitForBackgroundSave();
+  // Quitting asked first; anything left (a dev run) keeps its recording file
+  if(recordingTimelapse()) pauseTimelapse();
+  if(_timelapse.exportThread.joinable()) _timelapse.exportThread.join();
   finishAutosave(true);
   std::string err;
   syncShortcuts();
@@ -661,6 +675,8 @@ void App::handleEvent(const SDL_Event& e) {
         if(e.user.code == FILE_EXPORT_ANIM && path) exportAnimation(path);
         if(e.user.code == FILE_IMPORT_SVG && path) importSvg(path, false);
         if(e.user.code == FILE_EXPORT_SVG && path) exportSvg(path);
+        if(e.user.code == FILE_TIMELAPSE && path) exportTimelapse(path);
+        if(e.user.code == FILE_TIMELAPSE && !path) _popup = "###tlpanel";
         if(e.user.code == FILE_IMPORT_SHEET && path) sheetChosen(path);
         if(e.user.code == FILE_EFFECT_PARAM && path && _fx) { _fxValues.text[_fxFileParam] = path; previewEffect(); }
         if((e.user.code == FILE_PALETTE_LOAD || e.user.code == FILE_PALETTE_SAVE) && path) paletteFileChosen(path, e.user.code == FILE_PALETTE_SAVE);
@@ -810,6 +826,7 @@ void App::frame() {
     _nav.setViewport(int(central->Pos.x * d), int(top * d), int(central->Size.x * d), int(height * d), fbH);
   }
   drawOverlays();
+  tickTimelapse();
 
   updateCursor();
   ImGui::Render();
@@ -912,26 +929,26 @@ void App::drawCrashNotice() {
     bool answerRestore = _recoveryAnswer == "restore";
     bool answerDiscard = _recoveryAnswer == "discard";
     _recoveryAnswer.clear();
-    if(ImGui::Button(tr("Restore")) || answerRestore) {
+    if(ui::button(tr("Restore")) || answerRestore) {
       restoreRecovery();
       ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
-    if(ImGui::Button(tr("Discard")) || answerDiscard) {
+    if(ui::button(tr("Discard")) || answerDiscard) {
       discardRecovery();
       ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
-    if(ImGui::Button(tr("Open Log Folder"))) openLogFolder();
+    if(ui::button(tr("Open Log Folder"))) openLogFolder();
     ImGui::EndPopup();
     return;
   }
-  if(ImGui::Button(tr("Open Log Folder"))) {
+  if(ui::button(tr("Open Log Folder"))) {
     openLogFolder();
     ImGui::CloseCurrentPopup();
   }
   ImGui::SameLine();
-  if(ImGui::Button(tr("OK")) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+  if(ui::button(tr("OK")) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
   ImGui::EndPopup();
 }
 
@@ -979,6 +996,7 @@ void App::drawMenu() {
     ImGui::Separator();
     _commands.menuItem("file.importSheet");
     _commands.menuItem("file.exportAnim");
+    _commands.menuItem("file.timelapse");
     ImGui::Separator();
     if(ImGui::MenuItem((std::string(ICON_FA_GEAR "  ") + tr("Settings")).c_str(), nullptr, _showSettings)) _showSettings = !_showSettings;
     _commands.menuItem("file.exit");
@@ -1124,6 +1142,7 @@ void App::drawStatusBar() {
         ImGui::Text("%g × %g", std::round(box.width() * 10) / 10, std::round(box.height() * 10) / 10);
       }
       drawSaveProgress();
+      drawTimelapseStatus();
 
       // Zoom controls on the right
       char zoom[32];
@@ -1171,6 +1190,7 @@ void App::drawDialogs() {
   drawGridDialog();
   drawAutotileDialog();
   drawAnimDialogs();
+  drawTimelapseDialogs();
   ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, { 0.5f, 0.5f });
   std::string newTitle = std::string(ICON_FA_FILE "  ") + tr("New Image") + "###new";
   bool newOpen = true;
@@ -1227,7 +1247,7 @@ void App::drawDialogs() {
     ImGui::SetItemTooltip("%s", tr("Opacity"));
     int mode = int(l.blend);
     ImGui::SetNextItemWidth(220 * _dpi);
-    if(ImGui::BeginCombo("##blend", tr(blendName(l.blend)))) {
+    if(ui::beginCombo("##blend", tr(blendName(l.blend)))) {
       for(int i = 0; i < int(EBlend::COUNT); i++)
         if(ImGui::Selectable(tr(blendName(EBlend(i))), i == mode)) { l.blend = EBlend(i); _doc->onChanged(); }
       ImGui::EndCombo();
@@ -1425,7 +1445,7 @@ void App::drawResetDialog() {
   ImGui::PushStyleColor(ImGuiCol_ButtonHovered, _theme.bad);
   ImGui::PushStyleColor(ImGuiCol_ButtonActive, _theme.bad);
   ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
-  bool reset = ImGui::Button(tr("Reset everything"), { bw, 0 });
+  bool reset = ui::button(tr("Reset everything"), { bw, 0 });
   ImGui::PopStyleColor(4);
   if(reset) resetAllSettings();
   if(reset || cancel) ImGui::CloseCurrentPopup();
@@ -1458,6 +1478,19 @@ void App::showEffectFileDialog(const std::string& param) {
 void App::showOpenDialog() {
   if(_cfg.betaVector) SDL_ShowOpenFileDialog(onFileDialog, reinterpret_cast<void*>(intptr_t(FILE_OPEN)), _window, OPEN_FILTER_SVG, int(std::size(OPEN_FILTER_SVG)), nullptr, false);
   else SDL_ShowOpenFileDialog(onFileDialog, reinterpret_cast<void*>(intptr_t(FILE_OPEN)), _window, OPEN_FILTER, int(std::size(OPEN_FILTER)), nullptr, false);
+}
+
+// The save dialog lists only the picked file type
+void App::showTimelapseSaveDialog() {
+  static const SDL_DialogFileFilter FILTERS[] = {
+    { "Animated WebP", "webp" },
+    { "APNG", "png" },
+    { "GIF", "gif" },
+    { "MP4 video", "mp4" },
+  };
+  int format = std::clamp(_cfg.timelapseFormat, 0, 3);
+  void* code = reinterpret_cast<void*>(intptr_t(FILE_TIMELAPSE));
+  SDL_ShowSaveFileDialog(onFileDialog, code, _window, &FILTERS[format], 1, nullptr);
 }
 
 // Asks before the image's changes would be lost; the answer runs the action (or saves first)
